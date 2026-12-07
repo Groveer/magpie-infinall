@@ -106,7 +106,7 @@ export function makeSession(getAuth, { signal } = {}) {
         access,
         expires: jwtExp(access),
       }
-      held = { source: auth, access, expires: out.expires }
+      held = { access, expires: out.expires }
       return out
     })()
 
@@ -126,7 +126,7 @@ export function makeSession(getAuth, { signal } = {}) {
       if (!auth) throw new Error("这个账户没有保存登录状态，请重新登录")
       if (cached()) return { access: cached(), expires: held.expires }
       if (auth.access && !due(auth.expires)) {
-        held = { source: auth, access: auth.access, expires: auth.expires }
+        held = { access: auth.access, expires: auth.expires }
         return { access: auth.access, expires: auth.expires }
       }
       const got = await renew()

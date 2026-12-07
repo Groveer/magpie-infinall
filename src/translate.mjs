@@ -33,7 +33,7 @@ import { runChat } from "./chat.mjs"
 // splitMessages folds the system message into the last user turn and
 // renders assistant tool_calls / tool results the way the upstream can
 // read them, returning the fields a chat request carries:
-//   { message, history, userSeq, title }
+//   { message, history, title }
 //
 // The platform ignores system messages, so the system (and the tool
 // preamble) are folded into the message that is sent. Assistant messages
@@ -95,7 +95,6 @@ export function splitMessages(messages = [], toolPreamble = "") {
   return {
     message,
     history,
-    userSeq: String(list.length),
     title: titleSource.slice(0, 60),
   }
 }
@@ -186,30 +185,6 @@ export function openaiToolCalls(calls = []) {
   }))
 }
 
-// ---- the request the fetch layer sees ---------------------------------------
-
-// parseCompletionInput reads an OpenAI chat completion request as magpie
-// sends it. Both shapes are read: a Request object (url + headers + body)
-// and a plain { url, headers, body }.
-export function parseCompletionInput(input, init) {
-  const held = input && (typeof input === "string" || input instanceof URL) ? null : input
-  const url = held ? String(held.url ?? "") : String(input ?? "")
-  const headers = new Headers(init?.headers ?? held?.headers ?? {})
-  let body = init?.body ?? held?.body
-  if (body === undefined && held) body = held.body
-  let json
-  if (typeof body === "string") {
-    try {
-      json = JSON.parse(body)
-    } catch {
-      json = undefined
-    }
-  } else if (body && typeof body === "object" && !(body instanceof Uint8Array) && !(body instanceof FormData) && !(body instanceof URLSearchParams)) {
-    json = body
-  }
-  return { url, headers, body, json, method: init?.method ?? held?.method ?? (body !== undefined ? "POST" : "GET") }
-}
-
 // isChatCompletion says whether the request is a chat completion (vs an
 // embeddings request, which the plugin answers empty rather than
 // forwarding: the upstream has no embeddings).
@@ -272,11 +247,14 @@ export function streamChunk(id, model, { delta = {}, finish = "" } = {}) {
 export async function translateCompletion({ json = {}, access, signal } = {}) {
   const wantStream = json.stream === true
   const modelId = upstreamId(String(json.model ?? ""))
-  const tools = Array.isArray(json.tools) ? json.tools : []
+  const rawTools = Array.isArray(json.tools) ? json.tools : []
   const toolChoice = json.tool_choice ?? json.toolChoice
+  // tool_choice "none" forbids tool calls, so don't coach them into the
+  // answer or look for them — the caller asked for none.
+  const tools = toolChoice === "none" ? [] : rawTools
   const toolPreamble = buildToolPreamble(tools, toolChoice)
   const toolNames = tools.map((t) => String(t?.function?.name ?? t?.name ?? "")).filter(Boolean)
-  const { message, history, userSeq, title } = splitMessages(json.messages ?? [], toolPreamble)
+  const { message, history, title } = splitMessages(json.messages ?? [], toolPreamble)
 
   const id = `chatcmpl-${randomUUID().replace(/-/g, "").slice(0, 24)}`
   const created = Math.floor(Date.now() / 1000)

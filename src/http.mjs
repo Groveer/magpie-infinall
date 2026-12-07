@@ -16,17 +16,18 @@ export const CHAT_TIMEOUT = 300_000 // a chat stream runs long
 // answer at all (a timeout, a refused connection); signIn "expired" says
 // the refresh_token was turned away, which magpie marks the account with.
 export class HttpError extends Error {
-  constructor(message, { status = 0, signIn = "", body = "" } = {}) {
+  constructor(message, { status = 0, signIn = "" } = {}) {
     super(message)
     this.name = "HttpError"
     this.status = status
     this.signIn = signIn
-    this.body = body
   }
 }
 
 const BEARER = /(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi
-const TOKENISH = /[A-Za-z0-9_.-]{20,}/g
+// a token-shaped run: base64 and base64url both count, so + and = are in
+// the class (a cookie value is base64 as often as base64url).
+const TOKENISH = /[A-Za-z0-9_.+/-]{20,}={0,2}/g
 
 // redact takes secrets out of a vendor's words before they are shown.
 export function redact(text) {
@@ -124,12 +125,12 @@ export function errorOf(status, text, what) {
   const reason = reasonOf(text)
   const tail = reason ? `：${reason}` : ""
   if (status === 401 || status === 403) {
-    return new HttpError(`${what}被拒绝，refresh_token 无效或已过期（HTTP ${status}）${tail}`, { status, signIn: "expired", body: text })
+    return new HttpError(`${what}被拒绝，refresh_token 无效或已过期（HTTP ${status}）${tail}`, { status, signIn: "expired" })
   }
-  if (status === 404) return new HttpError(`${what}失败，地址或端点不存在（HTTP 404）${tail}`, { status, body: text })
-  if (status === 429) return new HttpError(`${what}失败，请求过于频繁（HTTP 429）${tail}`, { status, body: text })
-  if (status >= 500) return new HttpError(`${what}失败，服务端出错（HTTP ${status}）${tail}`, { status, body: text })
-  return new HttpError(`${what}失败（HTTP ${status}）${tail}`, { status, body: text })
+  if (status === 404) return new HttpError(`${what}失败，地址或端点不存在（HTTP 404）${tail}`, { status })
+  if (status === 429) return new HttpError(`${what}失败，请求过于频繁（HTTP 429）${tail}`, { status })
+  if (status >= 500) return new HttpError(`${what}失败，服务端出错（HTTP ${status}）${tail}`, { status })
+  return new HttpError(`${what}失败（HTTP ${status}）${tail}`, { status })
 }
 
 // request asks the service one thing and reads a bounded answer.
@@ -144,14 +145,12 @@ export async function request(url, {
   body,
   timeout = DEFAULT_TIMEOUT,
   signal,
-  accept = "application/json",
   headers,
-  redirect = "manual",
 } = {}) {
   const own = new Headers(headers ?? {})
   if (key) own.set("Authorization", `Bearer ${key}`)
   if (refresh) own.set("Cookie", refreshCookie(refresh))
-  own.set("Accept", accept)
+  own.set("Accept", "application/json")
   if (!own.has("User-Agent")) own.set("User-Agent", USER_AGENT)
 
   let payload = body
@@ -168,7 +167,7 @@ export async function request(url, {
       method,
       headers: own,
       body: payload,
-      redirect,
+      redirect: "manual",
       signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
     })
   } catch (err) {

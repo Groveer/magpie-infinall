@@ -9,7 +9,7 @@
 
 import { randomUUID } from "node:crypto"
 import { CREDITS, ORIGIN, modelsURL } from "./base.mjs"
-import { CHAT_TIMEOUT, errorOf, jsonOf, reasonOf, readStream, request } from "./http.mjs"
+import { CHAT_TIMEOUT, errorOf, jsonOf, reasonOf, readLimited, readStream, request } from "./http.mjs"
 
 // multipart builds a multipart/form-data body and its Content-Type. Every
 // field is sent as text, as the SPA sends them.
@@ -75,7 +75,6 @@ export function sseEvents(fn) {
 // event the upstream sends, as:
 //   { type: "text", text }           a chunk of the answer
 //   { type: "model", model }         the model the run actually routed to
-//   { type: "context", ... }         context the upstream kept
 //   { type: "run_end", status }      the run finished
 //   { type: "error", message }       the run failed
 // It resolves { status, text, model } when the stream ends.
@@ -130,7 +129,7 @@ export async function runChat({ access, message, history = [], model, title = ""
     throw errorOf(0, "", "读取对话流")
   }
   if (!res.ok) {
-    const text = await res.text().catch(() => "")
+    const text = await readLimited(res).catch(() => "")
     throw errorOf(res.status, text, "读取对话流")
   }
 
@@ -160,13 +159,14 @@ export async function runChat({ access, message, history = [], model, title = ""
         text += said
         fn?.({ type: "text", text: said })
       }
-    } else if (kind === "context") {
-      fn?.({ type: "context", ...event })
     } else if (kind === "run_end" || kind === "done" || kind === "end") {
       status = String(event.status ?? "ok")
       fn?.({ type: "run_end", status })
     } else if (kind === "error") {
-      failure = String(event.message ?? event.error ?? (reasonOf(trimmed) || "对话出错"))
+      // the upstream's own message can carry a secret the vendor echoed;
+      // redact it the way every other error path does, instead of taking
+      // the raw string verbatim
+      failure = reasonOf(trimmed) || "对话出错"
       fn?.({ type: "error", message: failure })
     }
   }

@@ -6,7 +6,6 @@ import {
   buildToolPreamble,
   isChatCompletion,
   openaiToolCalls,
-  parseCompletionInput,
   parseToolCalls,
   splitMessages,
   streamChunk,
@@ -87,6 +86,15 @@ test("buildToolPreamble asks for fenced blocks", () => {
   assert.match(preamble, /Find things/)
   // no tools, no preamble
   assert.equal(buildToolPreamble([]), "")
+  // tool_choice "none" still names the tools in the preamble, but the
+  // caller forbade calls — translateCompletion passes no tools so no block
+  // is solicited. buildToolPreamble itself doesn't treat none specially:
+  // it only omits the forced suffix.
+  const none = buildToolPreamble(
+    [{ function: { name: "search", description: "Find things", parameters: { type: "object", properties: {} } } }],
+    "none",
+  )
+  assert.doesNotMatch(none, /MUST call/)
 })
 
 test("upstreamId maps short aliases to the catalog's ids", () => {
@@ -100,16 +108,6 @@ test("isChatCompletion recognizes a chat completion URL", () => {
   assert.ok(isChatCompletion("https://x/v1/chat/completions"))
   assert.ok(isChatCompletion("https://x/v1/chat/completions/"))
   assert.ok(!isChatCompletion("https://x/v1/embeddings"))
-})
-
-test("parseCompletionInput reads a Request-shaped object", () => {
-  const { url, json, method } = parseCompletionInput(
-    { url: "https://x/v1/chat/completions", body: '{"model":"m"}' },
-    { method: "POST" },
-  )
-  assert.equal(url, "https://x/v1/chat/completions")
-  assert.equal(json.model, "m")
-  assert.equal(method, "POST")
 })
 
 test("streamChunk is one OpenAI chunk", () => {

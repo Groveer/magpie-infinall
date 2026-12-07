@@ -196,7 +196,7 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
 
     provider: {
       id: PROVIDER,
-      models: async (provider, { auth, signal, refresh } = {}) => {
+      models: async (provider, { auth, signal } = {}) => {
         const account = accountOfAuth(auth) || PROVIDER_NAME
         // magpie renews the sign-in before it lists (its auth.refresh), so
         // the auth snapshot here already carries a fresh access. Read it

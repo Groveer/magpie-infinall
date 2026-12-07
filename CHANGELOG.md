@@ -4,6 +4,36 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1]
+
+### Security
+
+- SSE `error` events are now routed through `reasonOf()` before becoming the
+  thrown `Error.message` — previously, a raw upstream message could carry an
+  echoed `Bearer …` token straight into the OpenAI error body unredacted.
+- `redact()` TOKENISH now includes `+` and `=` so base64 cookie values are
+  caught wherever the redactor runs.
+- `HttpError.body` (raw, unredacted upstream body) is removed — the message
+  already carries the redacted reason; the raw body is never read.
+- Events-GET error path now uses `readLimited()` instead of `res.text()`
+  so a huge non-OK body is capped at 64 KiB.
+
+### Fixed
+
+- `tool_choice: "none"` no longer coaches the model to emit `tool_call`
+  blocks or converts them into OpenAI `tool_calls` — the caller forbade them.
+- Dead `userSeq` field removed from `splitMessages` return (documented but
+  never forwarded; the value sent was `history.length` from runChat).
+- Dead `held.source` field removed from session cache.
+
+### Removed
+
+- `parseCompletionInput` export (test-only parallel parser; signedFetch
+  reimplements it inline).
+- `context` SSE event branch (no consumer).
+- `accept` and `redirect` options on `request()` (every caller uses defaults).
+- `refresh` destructure in the models hook (unused variable).
+
 ## [0.1.0]
 
 ### Added
