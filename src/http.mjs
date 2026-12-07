@@ -41,11 +41,14 @@ export async function readLimited(res, limit = BODY_LIMIT) {
   if (!reader) return ""
   const decoder = new TextDecoder()
   let text = ""
+  let bytes = 0
   try {
-    while (text.length < limit) {
+    while (bytes < limit) {
       const { done, value } = await reader.read()
       if (done) break
-      text += decoder.decode(value, { stream: true })
+      const part = decoder.decode(value, { stream: true })
+      bytes += value.byteLength
+      text += part
     }
     text += decoder.decode()
   } catch {

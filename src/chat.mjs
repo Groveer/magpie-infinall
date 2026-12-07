@@ -32,18 +32,21 @@ export function multipart(fields) {
 
 // sseEvents parses a server-sent-event stream into events, handing each
 // to fn as it is complete (a blank line). Only `data:` lines are read;
-// [DONE] ends the stream.
+// [DONE] ends the stream. It returns "done" once [DONE] was seen. A final
+// event with no trailing blank line is flushed when the stream ends, so a
+// [DONE] the upstream didn't newline still ends the run.
 export function sseEvents(fn) {
   let buffer = ""
   let data = []
   const flush = () => {
-    if (!data.length) return
+    if (!data.length) return ""
     const payload = data.join("\n")
     data = []
     if (payload === "[DONE]") return "done"
     fn(payload)
+    return ""
   }
-  return (chunk, all) => {
+  const handle = (chunk) => {
     buffer += chunk
     let at = 0
     for (;;) {
@@ -59,7 +62,13 @@ export function sseEvents(fn) {
       if (m) data.push(m[1])
     }
     buffer = buffer.slice(at)
+    return ""
   }
+  // end closes whatever the last chunk left pending, in case the stream
+  // ended on a final data line with no blank line after it. It answers
+  // "done" when that pending event was [DONE].
+  handle.end = () => (handle("\n") === "done" ? "done" : flush())
+  return handle
 }
 
 // runChat asks one chat run and reads its stream. It calls fn for each
@@ -163,16 +172,19 @@ export async function runChat({ access, message, history = [], model, title = ""
   }
 
   const handle = sseEvents(onEvent)
-  const raw = await readStream(res, (chunk, all) => {
+  await readStream(res, (chunk, all) => {
     if (handle(chunk, all) === "done") fn?.({ type: "done" })
   })
+  // the stream ended: close whatever the last chunk left pending, so a
+  // [DONE] with no trailing blank line still ends the run
+  if (handle.end() === "done") fn?.({ type: "done" })
 
   if (failure) {
     const err = new Error(failure)
     err.signIn = ""
     throw err
   }
-  return { status: status || "ok", text, model: routedModel, raw }
+  return { status: status || "ok", text, model: routedModel }
 }
 
 // fetchCatalog reads the models the upstream lists. which is "chat" (the
@@ -187,7 +199,7 @@ export async function fetchCatalog({ access, which = "chat", signal } = {}) {
   if (!res.ok) throw errorOf(res.status, res.text, "读取模型列表")
   const body = jsonOf(res.text)
   const list = Array.isArray(body?.data) ? body.data : Array.isArray(body?.data?.models) ? body.data.models : Array.isArray(body?.models) ? body.models : []
-  return { raw: body, models: list }
+  return { models: list }
 }
 
 // fetchCredits reads how much credit the account has, from its own host.
@@ -204,7 +216,7 @@ export async function fetchCredits({ access, signal } = {}) {
     const body = jsonOf(res.text)
     const data = body?.data ?? body ?? {}
     const amount = Number(data.balance ?? data.credits ?? data.amount)
-    return Number.isFinite(amount) ? { balance: amount, raw: data } : { raw: data }
+    return Number.isFinite(amount) ? { balance: amount } : {}
   } catch (err) {
     return { error: err?.message ?? String(err) }
   }

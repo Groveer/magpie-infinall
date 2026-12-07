@@ -57,15 +57,20 @@ export function newRefresh(headers) {
 export function makeSession(getAuth, { signal } = {}) {
   let held // { source, access, expires }
   let renewing // a renewal under way, so two callers wait on the one
+  let rotatedRefresh = "" // a cookie a renewal turned, kept while this session lives
 
   const due = (expires) => !expires || Date.now() >= expires - EXPIRY_MARGIN_MS
 
   // fresh reads the sign-in's own access: magpie's auth.refresh keeps it
-  // up to date, and what magpie saved is the account as it stands now.
+  // up to date, and what magpie saved is the account as it stands now. A
+  // cookie this session rotated wins over magpie's copy: a rotation is a
+  // one-way step, and renewing with the stale one can sign the account
+  // out for good. It lives only as long as the session; magpie's own
+  // auth.refresh is what keeps it across a restart.
   const fresh = () => {
     const auth = getAuth() ?? {}
     if (auth.type !== "oauth") return undefined
-    const refresh = typeof auth.refresh === "string" ? auth.refresh.trim() : ""
+    const refresh = (rotatedRefresh || (typeof auth.refresh === "string" ? auth.refresh.trim() : ""))
     const access = typeof auth.access === "string" ? auth.access.trim() : ""
     const expires = Number.isFinite(auth.expires) && auth.expires > 0 ? auth.expires : jwtExp(access)
     return { refresh, access, expires }
@@ -95,6 +100,7 @@ export function makeSession(getAuth, { signal } = {}) {
         throw err
       }
       const rotated = newRefresh(res.headers)
+      if (rotated) rotatedRefresh = rotated
       const out = {
         refresh: rotated || auth.refresh,
         access,

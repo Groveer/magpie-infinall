@@ -37,6 +37,19 @@ try {
     const auth = { type: "oauth", refresh, access: "", expires: 0 }
     const got = await plugin.auth.refresh(() => auth, { id: "infinall" })
     process.stdout.write(JSON.stringify({ renewed: !!got, refresh: got?.refresh, expires: got?.expires }) + "\n")
+  } else if (which === "refresh-twice") {
+    // magpie never re-saves the rotated value in the retry path: the session
+    // (keyed by the getAuth function) keeps it in memory. Two renewals on
+    // the SAME getAuth share one session, so the second must go through with
+    // the rotated cookie — a mock that takes only the rotated value 401s a
+    // stale one.
+    const auth = { type: "oauth", refresh, access: "", expires: 0 }
+    const getAuth = () => auth
+    const r1 = await plugin.auth.refresh(getAuth, { id: "infinall" })
+    if (!r1) throw new Error("first renewal failed")
+    const r2 = await plugin.auth.refresh(getAuth, { id: "infinall" })
+    if (!r2) throw new Error("second renewal failed")
+    process.stdout.write(JSON.stringify({ renewed: !!r2, refresh: r2?.refresh }) + "\n")
   } else if (which === "chat") {
     const auth = { type: "oauth", refresh, access: "", expires: 0 }
     const loader = await plugin.auth.loader(() => auth, { id: "infinall" })

@@ -14,6 +14,7 @@ import {
 } from "../src/translate.mjs"
 import { buildModels, entryOf, normalizeModel } from "../src/models.mjs"
 import { jwtExp, newRefresh } from "../src/session.mjs"
+import { sseEvents } from "../src/chat.mjs"
 import { normalizeRefresh } from "../src/base.mjs"
 
 test("splitMessages folds the system message into the last user turn", () => {
@@ -37,6 +38,20 @@ test("splitMessages renders assistant tool_calls and tool results", () => {
   ])
   assert.match(history[1].content, /\[Tool call: get with arguments/)
   assert.match(message, /\[Tool result from get\]: 42/)
+})
+
+test("sseEvents ends on [DONE], and flushes a [DONE] the stream ends on", () => {
+  const seen = []
+  const h = sseEvents((p) => seen.push(p))
+  h(`data: "hi"\n\ndata: [DONE]\n\n`)
+  assert.deepEqual(seen, ['"hi"'])
+
+  // a stream that ends right after the [DONE] line, no blank line after
+  const seen2 = []
+  const h2 = sseEvents((p) => seen2.push(p))
+  h2(`data: "a"\n\ndata: [DONE]\n`)
+  assert.deepEqual(seen2, ['"a"'])
+  assert.equal(h2.end(), "done")
 })
 
 test("parseToolCalls pulls tool_call blocks out of an answer", () => {

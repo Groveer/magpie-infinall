@@ -51,8 +51,17 @@ export function chatEvents(text, { routed } = {}) {
 // stopMock shuts it down.
 export async function startMock({ rotated = false } = {}) {
   const requests = []
-  let rotatedFlag = rotated // whether the next refresh rotates the cookie
-  let rejectWrong = true
+  // which cookie the refresh endpoint takes next: the original, then, once
+  // rotated, the rotated value on every later call (so a session that
+  // remembers its own rotation can renew again, and one that reads magpie's
+  // stale copy cannot)
+  let current = REFRESH
+
+  const rotate = () => {
+    if (!rotated) return null
+    current = `rotated-${randomUUID()}`
+    return current
+  }
 
   const server = createServer((req, res) => {
     const chunks = []
@@ -71,13 +80,14 @@ export async function startMock({ rotated = false } = {}) {
         const cookie = String(req.headers.cookie ?? "")
         const m = cookie.match(/refresh_token=([^;\s]+)/)
         const token = m ? m[1] : ""
-        if (token !== REFRESH) {
+        if (token !== current) {
           res.writeHead(401, { "Content-Type": "application/json" })
           res.end(JSON.stringify({ error: { message: "invalid refresh token" } }))
           return
         }
         const headers = { "Content-Type": "application/json" }
-        if (rotatedFlag) headers["Set-Cookie"] = `refresh_token=rotated-${randomUUID()}; Path=/; HttpOnly`
+        const turned = rotate()
+        if (turned) headers["Set-Cookie"] = `refresh_token=${turned}; Path=/; HttpOnly`
         res.writeHead(200, headers)
         res.end(JSON.stringify({ data: { accessToken: makeJwt() } }))
         return
@@ -161,10 +171,8 @@ export async function startMock({ rotated = false } = {}) {
     badRefresh: BAD_REFRESH,
     requests,
     setRotated(v) {
-      rotatedFlag = v
-    },
-    setRejectWrong(v) {
-      rejectWrong = v
+      rotated = v
+      current = REFRESH
     },
     stop: () => new Promise((resolve) => server.close(resolve)),
   }
@@ -178,10 +186,4 @@ export async function withMock(fn) {
   } finally {
     await m.stop()
   }
-}
-
-// jwtExpSecondsFromNow is a helper for tests that want to hand the plugin
-// a token about to expire.
-export function jwtExpiring(secondsFromNow) {
-  return makeJwt(secondsFromNow)
 }
