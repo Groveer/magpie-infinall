@@ -15,6 +15,18 @@ import { buildModels, entryOf, normalizeModel } from "../src/models.mjs"
 import { jwtExp, newRefresh } from "../src/session.mjs"
 import { sseEvents } from "../src/chat.mjs"
 import { normalizeRefresh } from "../src/base.mjs"
+import { errorOf } from "../src/http.mjs"
+
+test("errorOf reads an HTML 403 as a gateway block, not a sign-out", () => {
+  const err = errorOf(403, "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01//EN\"><HTML><HEAD><TITLE>ERROR: The request could not be satisfied</TITLE>", "续期 refresh_token")
+  assert.equal(err.status, 403)
+  assert.equal(err.signIn, "")
+  assert.match(err.message, /网关拦截|稍后再试/)
+})
+test("errorOf still reads a JSON 403 as the token being turned away", () => {
+  const err = errorOf(403, JSON.stringify({ message: "invalid" }), "续期 refresh_token")
+  assert.equal(err.signIn, "expired")
+})
 
 test("splitMessages folds the system message into the last user turn", () => {
   const { message, history, title } = splitMessages([

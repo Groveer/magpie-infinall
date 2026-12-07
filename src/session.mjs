@@ -84,6 +84,18 @@ export function makeSession(getAuth, { signal } = {}) {
     if (!auth.refresh) throw new Error("这个账户没有 refresh_token，请重新登录")
     if (renewing) return renewing
 
+    // A cookie this session already rotated is the account as it stands
+    // now, and the one on disk was spent to get it. When the cached access
+    // it bought still holds, do not spend anything further: hand back the
+    // rotated cookie and the live access. Otherwise magpie's own auth.refresh
+    // (which runs on its own clock, and saves what it gets) would renew with
+    // the stale disk token, turn a 401 on the spent cookie, and mark the
+    // account signed out while this session holds a perfectly good one —
+    // two authorities rotating one single-use cookie.
+    if (rotatedRefresh && cached()) {
+      return { refresh: rotatedRefresh, access: held.access, expires: held.expires }
+    }
+
     const task = (async () => {
       const res = await request(`${BASE}/auth/refresh`, {
         method: "POST",

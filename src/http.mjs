@@ -102,6 +102,15 @@ export function jsonOf(text) {
   }
 }
 
+// isHtml tells a gateway block page from an API answer. A WAF/CDN turns a
+// request away with an HTML page (Cloudflare: "The request could not be
+// satisfied") instead of the JSON an endpoint would send, so a caller can
+// tell "turned away by the network" from "rejected by the app".
+export function isHtml(text) {
+  const head = String(text ?? "").trim().slice(0, 200).toLowerCase()
+  return head.startsWith("<!doctype html") || head.startsWith("<html")
+}
+
 // reasonOf is a vendor's own words for a failure, short and one line.
 export function reasonOf(text) {
   const body = jsonOf(text)
@@ -121,11 +130,24 @@ export function reasonOf(text) {
 // errorOf turns an answer that isn't a success into an error a person can
 // act on. 401/403 carry signIn "expired": the refresh_token was turned
 // away for good, and magpie marks the account to be signed in again.
+//
+// BUT: a 403 whose body is an HTML page (not JSON) is not an auth
+// rejection — it is the gateway/WAF refusing the request outright (rate
+// limit, bot rule). Reporting that as "token 无效" would make the person
+// fetch a fresh cookie they did not need, and signing the account out
+// loses nothing but would re-login into the same block. So an HTML 403
+// reads as "blocked, retry later" and keeps the sign-in.
 export function errorOf(status, text, what) {
   const reason = reasonOf(text)
   const tail = reason ? `：${reason}` : ""
-  if (status === 401 || status === 403) {
-    return new HttpError(`${what}被拒绝，refresh_token 无效或已过期（HTTP ${status}）${tail}`, { status, signIn: "expired" })
+  if (status === 401) {
+    return new HttpError(`${what}被拒绝，refresh_token 无效或已过期（HTTP 401）${tail}`, { status, signIn: "expired" })
+  }
+  if (status === 403) {
+    if (isHtml(text)) {
+      return new HttpError(`${what}被上游网关拦截（HTTP 403），可能是访问频率受限，请稍后再试`, { status })
+    }
+    return new HttpError(`${what}被拒绝，refresh_token 无效或已过期（HTTP 403）${tail}`, { status, signIn: "expired" })
   }
   if (status === 404) return new HttpError(`${what}失败，地址或端点不存在（HTTP 404）${tail}`, { status })
   if (status === 429) return new HttpError(`${what}失败，请求过于频繁（HTTP 429）${tail}`, { status })
@@ -152,6 +174,16 @@ export async function request(url, {
   if (refresh) own.set("Cookie", refreshCookie(refresh))
   own.set("Accept", "application/json")
   if (!own.has("User-Agent")) own.set("User-Agent", USER_AGENT)
+  // a browser request to the SPA carries Origin and Referer; without them
+  // some gateway rules treat the call as a bot and answer a block page.
+  let origin = ""
+  try {
+    origin = new URL(url).origin
+  } catch {
+    // a bad url fails at fetch; leave the headers off
+  }
+  if (origin && !own.has("Origin")) own.set("Origin", origin)
+  if (origin && !own.has("Referer")) own.set("Referer", `${origin}/`)
 
   let payload = body
   if (body !== undefined && !(body instanceof ReadableStream) && typeof body !== "string" && !(body instanceof Uint8Array)) {
