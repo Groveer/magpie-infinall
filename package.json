@@ -1,0 +1,47 @@
+{
+  "name": "magpie-infinall",
+  "version": "0.1.0",
+  "description": "Infinall (app.infinall.ai) provider plugin for magpie: one refresh_token cookie, the upstream chat catalog, an OpenAI translation layer.",
+  "type": "module",
+  "author": "magpie-infinall contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-plugins/magpie-infinall.git"
+  },
+  "homepage": "https://github.com/magpie-plugins/magpie-infinall#readme",
+  "bugs": {
+    "url": "https://github.com/magpie-plugins/magpie-infinall/issues"
+  },
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "magpie": {
+    "name": "Infinall",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agc3RvcC1jb2xvcj0iIzdmNWVmZiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzEyYjVhNSIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgcng9ITE0IiBmaWxsPSJ1cmwoI2cpIi8+PHBhdGggZD0iTTMyIDEwYzAgOS0xMyAxMi0xMyAyMmE5IDkgMCAwIDAgMTggMCA5IDkgMCAwIDEgMTggMGMwLTEwLTEzLTEzLTEzLTIyem0wIDBjLTUgNi0xMCA5LTEwIDE0YTUgNSAwIDAgMCAxMCAwYzAtNS01LTgtMTAtMTR6IiBmaWxsPSIjZmZmIi8+PC9zdmc+",
+    "summary": {
+      "en": "Infinall Chat (app.infinall.ai): Claude, GPT, GLM and Kimi models through one refresh token, an OpenAI translation layer built in.",
+      "zh": "Infinall Chat（app.infinall.ai）：Claude、GPT、GLM、Kimi 系列模型，一个 refresh_token 登录，内置 OpenAI 翻译层。"
+    },
+    "maxConcurrency": 4,
+    "options": {}
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "infinall",
+    "orimind"
+  ],
+  "license": "MIT"
+}

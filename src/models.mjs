@@ -1,0 +1,81 @@
+// Turning Infinall's catalog into the models magpie lists for an account.
+//
+// Infinall lists a chat catalog and an image catalog; each entry has its
+// own upstream id and a display name, and answers through the plugin's
+// own translation layer, not through OpenAI. Every model magpie lists
+// points its API at the account's translation layer, and magpie's OpenAI
+// request layer is told @ai-sdk/openai-compatible so it sends OpenAI shapes
+// the translation layer reads.
+
+import { NPM, PROVIDER_NAME } from "./base.mjs"
+
+const REASONING = /(^|[-_/])(r1|qwq|thinking|reasoner|reason|o1|o3|o4|deepseek-r)/i
+const VISION = /(^|[-_/])(vl|vision|omni|multimodal|4o|4-1|image-preview|pixtral|llava)/i
+
+// normalizeModel reads a catalog entry as the plugin lists it.
+//   { id, name, kind, vision, context, output, created }
+export function normalizeModel(entry, which = "chat") {
+  const id = String(entry?.id ?? entry?.model ?? entry?.name ?? "").trim()
+  if (!id) return undefined
+  const kind = which === "image" ? "image" : "chat"
+  const context = Number(entry?.context ?? entry?.context_length ?? entry?.contextLength ?? 0)
+  const output = Number(entry?.output ?? entry?.max_output ?? entry?.maxOutput ?? 0)
+  const created = Number(entry?.created ?? entry?.released ?? 0)
+  return {
+    id,
+    name: String(entry?.display_name ?? entry?.displayName ?? entry?.name ?? id),
+    kind,
+    vision: entry?.vision === true,
+    context: Number.isFinite(context) ? context : 0,
+    output: Number.isFinite(output) ? output : 0,
+    created: Number.isFinite(created) ? created : 0,
+  }
+}
+
+// entryOf is one model as magpie's models hook lists it: magpie's own
+// shape, with the account's translation layer as its API and the
+// OpenAI-compatible package to speak it with.
+export function entryOf(model, { baseURL = "", account = "" } = {}) {
+  const kind = String(model.kind ?? "chat")
+  const limit = {}
+  if (model.context > 0) limit.context = model.context
+  if (model.output > 0) limit.output = model.output
+  const vision = kind === "chat" && (model.vision === true || VISION.test(model.id))
+  const capabilities =
+    kind === "image"
+      ? { temperature: false, input: { text: true }, output: { image: true } }
+      : {
+          temperature: true,
+          toolcall: true, // the translation layer's tool-call shim
+          reasoning: REASONING.test(model.id),
+          attachment: vision,
+          input: { text: true, ...(vision ? { image: true } : {}) },
+          output: { text: true },
+        }
+  const release = model.created > 0 ? new Date(model.created * 1000) : null
+  return {
+    id: model.id,
+    name: model.name || model.id,
+    api: { id: model.id, url: baseURL, npm: NPM },
+    description: `${PROVIDER_NAME} · ${account || PROVIDER_NAME}`,
+    ...(Object.keys(limit).length ? { limit } : {}),
+    capabilities,
+    ...(release && !Number.isNaN(release.getTime()) ? { release_date: release.toISOString() } : {}),
+  }
+}
+
+// buildModels is the models hook's answer: the models the account's
+// catalogs list, keyed by id. baseURL is the account's translation layer
+// base (the loader's baseURL). records is the merged chat + image
+// catalog entries.
+export function buildModels(records, { baseURL = "", account = "" } = {}) {
+  const out = {}
+  for (const entry of records ?? []) {
+    const which = String(entry?.kind === "image" ? "image" : "chat")
+    const model = normalizeModel(entry, which)
+    if (!model) continue
+    if (out[model.id]) continue // the same id from both catalogs
+    out[model.id] = entryOf(model, { baseURL, account })
+  }
+  return out
+}

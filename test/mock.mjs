@@ -1,0 +1,187 @@
+// A local mock of Infinall's upstream, on a loopback port.
+//
+// It answers the endpoints the plugin talks to: /auth/refresh (a cookie
+// in, an access JWT and sometimes a rotated refresh_token out), the chat
+// and image catalogs, and a two-step chat (a run_id from the multipart
+// POST, then an SSE stream from the events GET). The tests point the
+// plugin at this server by passing the base through its config hook.
+
+import { createServer } from "node:http"
+import { createHmac, randomUUID } from "node:crypto"
+
+// a refresh_token the mock accepts
+export const REFRESH = "mock-refresh-token-abcdefghijklmnopqrstuvwxyz"
+
+// a refresh_token the mock rejects (a wrong one turns a 401 away)
+export const BAD_REFRESH = "not-the-right-token"
+
+// the access JWT the mock issues: a real (unsigned, but shaped) token
+// whose exp is far in the future, so a renewal isn't asked for mid-test.
+function makeJwt(secondsFromNow = 900) {
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url")
+  const payload = Buffer.from(JSON.stringify({ sub: "mock", exp: Math.floor(Date.now() / 1000) + secondsFromNow })).toString("base64url")
+  const sig = createHmac("sha256", "mock-secret").update(`${header}.${payload}`).digest("base64url")
+  return `${header}.${payload}.${sig}`
+}
+
+// the catalog the mock lists: the seven the upstream is known to route to
+export const CHAT_CATALOG = [
+  { id: "claude-opus-5-5", display_name: "Claude Opus 5.5" },
+  { id: "claude-sonnet-5-5", display_name: "Claude Sonnet 5.5" },
+  { id: "claude-fable-5-2", display_name: "Claude Fable 5.2" },
+  { id: "gpt-6.2-astra", display_name: "GPT 6.2 Astra" },
+  { id: "gpt-6.2-sol", display_name: "GPT 6.2 Sol" },
+  { id: "FW-GLM-5.3", display_name: "GLM 5.3" },
+  { id: "Kimi-K3.1-Pro", display_name: "Kimi K3.1 Pro" },
+]
+
+export const IMAGE_CATALOG = [{ id: "gpt-image-2", display_name: "Image 2" }]
+
+// the answer the mock's chat streams, as SSE events
+export function chatEvents(text, { routed } = {}) {
+  const parts = []
+  if (routed) parts.push(`data: ${JSON.stringify({ type: "model", model: routed })}`)
+  for (const chunk of text.match(/[\s\S]{1,4}/g) ?? []) parts.push(`data: ${JSON.stringify(chunk)}`)
+  parts.push(`data: ${JSON.stringify({ type: "run_end", status: "ok" })}`)
+  parts.push("data: [DONE]")
+  return parts.map((line) => `${line}\n\n`).join("")
+}
+
+// startMock brings up a mock server and returns the handles tests use.
+// stopMock shuts it down.
+export async function startMock({ rotated = false } = {}) {
+  const requests = []
+  let rotatedFlag = rotated // whether the next refresh rotates the cookie
+  let rejectWrong = true
+
+  const server = createServer((req, res) => {
+    const chunks = []
+    req.on("data", (c) => chunks.push(c))
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8")
+      const url = new URL(req.url, "http://localhost")
+      const path = url.pathname
+      requests.push({ method: req.method, path, body, headers: req.headers })
+
+      // the access the plugin sends as Bearer
+      const auth = String(req.headers.authorization ?? "")
+      const access = auth.startsWith("Bearer ") ? auth.slice(7) : ""
+
+      if (path === "/api/v1/auth/refresh") {
+        const cookie = String(req.headers.cookie ?? "")
+        const m = cookie.match(/refresh_token=([^;\s]+)/)
+        const token = m ? m[1] : ""
+        if (token !== REFRESH) {
+          res.writeHead(401, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: { message: "invalid refresh token" } }))
+          return
+        }
+        const headers = { "Content-Type": "application/json" }
+        if (rotatedFlag) headers["Set-Cookie"] = `refresh_token=rotated-${randomUUID()}; Path=/; HttpOnly`
+        res.writeHead(200, headers)
+        res.end(JSON.stringify({ data: { accessToken: makeJwt() } }))
+        return
+      }
+
+      if (path === "/chat/api/models") {
+        if (!access) {
+          res.writeHead(401, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: { message: "no access" } }))
+          return
+        }
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ data: CHAT_CATALOG }))
+        return
+      }
+
+      if (path === "/chat/api/create/models") {
+        if (!access) {
+          res.writeHead(401, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: { message: "no access" } }))
+          return
+        }
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ data: IMAGE_CATALOG }))
+        return
+      }
+
+      if (path === "/api/v1/credits/balance") {
+        if (!access) {
+          res.writeHead(401, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: { message: "no access" } }))
+          return
+        }
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ data: { balance: 42.5 } }))
+        return
+      }
+
+      if (path === "/chat/api/chat") {
+        if (!access) {
+          res.writeHead(401, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: { message: "no access" } }))
+          return
+        }
+        const runId = `run-${randomUUID()}`
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ data: { run_id: runId } }))
+        return
+      }
+
+      const runMatch = path.match(/^\/chat\/api\/runs\/([^/]+)\/events$/)
+      if (runMatch) {
+        if (!access) {
+          res.writeHead(401, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: { message: "no access" } }))
+          return
+        }
+        res.writeHead(200, { "Content-Type": "text/event-stream" })
+        res.end(chatEvents("Hello, world!", { routed: "claude-opus-5-5" }))
+        return
+      }
+
+      if (path === "/__log") {
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ requests }))
+        return
+      }
+
+      res.writeHead(404, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: { message: "not found" } }))
+    })
+  })
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  const base = `http://127.0.0.1:${address.port}`
+
+  return {
+    base,
+    refresh: REFRESH,
+    badRefresh: BAD_REFRESH,
+    requests,
+    setRotated(v) {
+      rotatedFlag = v
+    },
+    setRejectWrong(v) {
+      rejectWrong = v
+    },
+    stop: () => new Promise((resolve) => server.close(resolve)),
+  }
+}
+
+// withMock runs fn against a fresh mock (one test's worth).
+export async function withMock(fn) {
+  const m = await startMock()
+  try {
+    return await fn(m)
+  } finally {
+    await m.stop()
+  }
+}
+
+// jwtExpSecondsFromNow is a helper for tests that want to hand the plugin
+// a token about to expire.
+export function jwtExpiring(secondsFromNow) {
+  return makeJwt(secondsFromNow)
+}

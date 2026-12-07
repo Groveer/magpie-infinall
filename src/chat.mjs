@@ -1,0 +1,211 @@
+// The upstream chat: multipart form, then a server-sent-event stream.
+//
+// POST /chat/api/chat with a multipart body (the message, the model, the
+// history) answers { data: { run_id } }; GET /chat/api/runs/<run_id>/events
+// then streams the answer as SSE. A chat has no OpenAI endpoint, no
+// tool channel (tools are ignored) and no system role (the platform
+// injects its own): the translation layer above this file copes with all
+// three, and this file only speaks the upstream's own shape.
+
+import { randomUUID } from "node:crypto"
+import { CREDITS, ORIGIN, modelsURL } from "./base.mjs"
+import { CHAT_TIMEOUT, errorOf, jsonOf, reasonOf, readStream, request } from "./http.mjs"
+
+// multipart builds a multipart/form-data body and its Content-Type. Every
+// field is sent as text, as the SPA sends them.
+export function multipart(fields) {
+  const boundary = `----infinall${randomUUID().replace(/-/g, "").slice(0, 12)}`
+  const parts = []
+  for (const [name, value] of Object.entries(fields ?? {})) {
+    parts.push(
+      `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
+        `${String(value ?? "")}\r\n`,
+    )
+  }
+  parts.push(`--${boundary}--\r\n`)
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    body: parts.join(""),
+  }
+}
+
+// sseEvents parses a server-sent-event stream into events, handing each
+// to fn as it is complete (a blank line). Only `data:` lines are read;
+// [DONE] ends the stream.
+export function sseEvents(fn) {
+  let buffer = ""
+  let data = []
+  const flush = () => {
+    if (!data.length) return
+    const payload = data.join("\n")
+    data = []
+    if (payload === "[DONE]") return "done"
+    fn(payload)
+  }
+  return (chunk, all) => {
+    buffer += chunk
+    let at = 0
+    for (;;) {
+      const nl = buffer.indexOf("\n", at)
+      if (nl < 0) break
+      const line = buffer.slice(at, nl).replace(/\r$/, "")
+      at = nl + 1
+      if (!line) {
+        if (flush() === "done") return "done"
+        continue
+      }
+      const m = line.match(/^data:\s?(.*)$/)
+      if (m) data.push(m[1])
+    }
+    buffer = buffer.slice(at)
+  }
+}
+
+// runChat asks one chat run and reads its stream. It calls fn for each
+// event the upstream sends, as:
+//   { type: "text", text }           a chunk of the answer
+//   { type: "model", model }         the model the run actually routed to
+//   { type: "context", ... }         context the upstream kept
+//   { type: "run_end", status }      the run finished
+//   { type: "error", message }       the run failed
+// It resolves { status, text, model } when the stream ends.
+export async function runChat({ access, message, history = [], model, title = "", timeZone = "", signal, fn } = {}) {
+  const conversationId = `conversation-${randomUUID()}`
+  const form = multipart({
+    message: String(message ?? ""),
+    conversation_id: conversationId,
+    model: String(model ?? ""),
+    history: JSON.stringify(history ?? []),
+    doc_ids: "[]",
+    user_seq: String(history.length),
+    brand_id: "",
+    web_search: "false",
+    title: String(title ?? ""),
+    time_zone: String(timeZone ?? ""),
+  })
+
+  const started = await request(`${ORIGIN}/chat/api/chat`, {
+    method: "POST",
+    key: access,
+    headers: { "Content-Type": form.contentType },
+    body: form.body,
+    timeout: CHAT_TIMEOUT,
+    signal,
+  })
+  if (!started.ok) throw errorOf(started.status, started.text, "开始对话")
+
+  const body = jsonOf(started.text)
+  const runId = String(body?.data?.run_id ?? body?.run_id ?? "").trim()
+  if (!runId) {
+    const err = new Error(`对话没有返回 run_id：${reasonOf(started.text) || "响应不是预期的形状"}`)
+    throw err
+  }
+
+  const url = `${ORIGIN}/chat/api/runs/${encodeURIComponent(runId)}/events?after=0`
+  let res
+  const signals = [AbortSignal.timeout(CHAT_TIMEOUT)]
+  if (signal) signals.push(signal)
+  try {
+    res = await fetch(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${access}`,
+        Accept: "text/event-stream",
+      },
+      redirect: "manual",
+      signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
+    })
+  } catch (err) {
+    if (signal?.aborted) throw err
+    throw errorOf(0, "", "读取对话流")
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => "")
+    throw errorOf(res.status, text, "读取对话流")
+  }
+
+  let status = ""
+  let routedModel = ""
+  let text = ""
+  let failure = ""
+  const onEvent = (payload) => {
+    const trimmed = payload.trim()
+    if (!trimmed) return
+    // a bare string payload is a chunk of the answer
+    if (trimmed[0] !== "{" && trimmed[0] !== "[") {
+      const said = trimmed.replace(/^"|"$/g, "")
+      text += said
+      fn?.({ type: "text", text: said })
+      return
+    }
+    const event = jsonOf(trimmed)
+    if (!event || typeof event !== "object") return
+    const kind = String(event.type ?? "")
+    if (kind === "model") {
+      routedModel = String(event.model ?? routedModel)
+      fn?.({ type: "model", model: routedModel })
+    } else if (kind === "text" || kind === "delta" || kind === "content") {
+      const said = String(event.text ?? event.delta ?? event.content ?? "")
+      if (said) {
+        text += said
+        fn?.({ type: "text", text: said })
+      }
+    } else if (kind === "context") {
+      fn?.({ type: "context", ...event })
+    } else if (kind === "run_end" || kind === "done" || kind === "end") {
+      status = String(event.status ?? "ok")
+      fn?.({ type: "run_end", status })
+    } else if (kind === "error") {
+      failure = String(event.message ?? event.error ?? (reasonOf(trimmed) || "对话出错"))
+      fn?.({ type: "error", message: failure })
+    }
+  }
+
+  const handle = sseEvents(onEvent)
+  const raw = await readStream(res, (chunk, all) => {
+    if (handle(chunk, all) === "done") fn?.({ type: "done" })
+  })
+
+  if (failure) {
+    const err = new Error(failure)
+    err.signIn = ""
+    throw err
+  }
+  return { status: status || "ok", text, model: routedModel, raw }
+}
+
+// fetchCatalog reads the models the upstream lists. which is "chat" (the
+// default) or "image"; each answers a list under data.
+export async function fetchCatalog({ access, which = "chat", signal } = {}) {
+  const url = modelsURL(which)
+  const res = await request(url, {
+    method: "GET",
+    key: access,
+    signal,
+  })
+  if (!res.ok) throw errorOf(res.status, res.text, "读取模型列表")
+  const body = jsonOf(res.text)
+  const list = Array.isArray(body?.data) ? body.data : Array.isArray(body?.data?.models) ? body.data.models : Array.isArray(body?.models) ? body.models : []
+  return { raw: body, models: list }
+}
+
+// fetchCredits reads how much credit the account has, from its own host.
+// It is a nicety the usage card shows; a failure is not an account's
+// failure, and is reported as a message rather than thrown.
+export async function fetchCredits({ access, signal } = {}) {
+  try {
+    const res = await request(`${CREDITS}/api/v1/credits/balance`, {
+      method: "GET",
+      key: access,
+      signal,
+    })
+    if (!res.ok) return { error: reasonOf(res.text) || `HTTP ${res.status}` }
+    const body = jsonOf(res.text)
+    const data = body?.data ?? body ?? {}
+    const amount = Number(data.balance ?? data.credits ?? data.amount)
+    return Number.isFinite(amount) ? { balance: amount, raw: data } : { raw: data }
+  } catch (err) {
+    return { error: err?.message ?? String(err) }
+  }
+}

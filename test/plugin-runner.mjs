@@ -1,0 +1,78 @@
+// The child the plugin tests spawn: it imports the plugin against one mock
+// (the env vars are set before the plugin's constants are read), runs the
+// step the test named, and prints one JSON line with the result.
+import process from "node:process"
+
+const which = process.argv[2]
+const refresh = process.env.INFINALL_REFRESH
+const { InfinallPlugin } = await import("../src/index.mjs")
+
+const plugin = await InfinallPlugin({}, {})
+
+const fail = (where, err) => {
+  process.stdout.write(
+    JSON.stringify({ where, error: String(err?.message ?? err), ...(err?.stack ? { stack: String(err.stack) } : {}) }) + "\n",
+  )
+  process.exit(1)
+}
+
+try {
+  if (which === "load") {
+    const cfg = {}
+    await plugin.config(cfg)
+    const res = await plugin.auth.methods[0].authorize({ refreshToken: refresh }, {})
+    const out = {
+      provider: plugin.provider.id,
+      name: cfg.provider.infinall.name,
+      method: plugin.auth.methods[0].type,
+      authorize: res.type,
+      ...(res.type === "failed" ? { authorizeError: res.error } : { access: res.access, expires: res.expires }),
+    }
+    if (res.type === "success") {
+      const auth = { type: "oauth", refresh, access: res.access, expires: res.expires }
+      out.models = await plugin.provider.models({ id: "infinall" }, { auth })
+    }
+    process.stdout.write(JSON.stringify(out) + "\n")
+  } else if (which === "refresh") {
+    const auth = { type: "oauth", refresh, access: "", expires: 0 }
+    const got = await plugin.auth.refresh(() => auth, { id: "infinall" })
+    process.stdout.write(JSON.stringify({ renewed: !!got, refresh: got?.refresh, expires: got?.expires }) + "\n")
+  } else if (which === "chat") {
+    const auth = { type: "oauth", refresh, access: "", expires: 0 }
+    const loader = await plugin.auth.loader(() => auth, { id: "infinall" })
+    const res = await loader.fetch(`${process.env.INFINALL_BASE}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "claude-opus-5-5", messages: [{ role: "user", content: "hi" }], stream: true }),
+    })
+    const text = await res.text()
+    process.stdout.write(JSON.stringify({ status: res.status, text }) + "\n")
+  } else if (which === "multipart") {
+    const auth = { type: "oauth", refresh, access: "", expires: 0 }
+    const loader = await plugin.auth.loader(() => auth, { id: "infinall" })
+    await loader.fetch(`${process.env.INFINALL_BASE}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "claude-opus-5-5", messages: [{ role: "user", content: "hello" }], stream: false }),
+    })
+    const log = await (await fetch(`${process.env.INFINALL_BASE}/__log`)).json()
+    const chatRequest = log.requests.find((r) => r.path === "/chat/api/chat")
+    process.stdout.write(JSON.stringify({ chatRequest }) + "\n")
+  } else if (which === "usage") {
+    const auth = { type: "oauth", refresh, access: "", expires: 0 }
+    const usage = await plugin.auth.usage(() => auth, { id: "infinall" })
+    process.stdout.write(JSON.stringify({ usage }) + "\n")
+  } else if (which === "image") {
+    // magpie renews the account before it lists models: simulate that by
+    // calling auth.refresh first, then models with the renewed snapshot
+    const auth0 = { type: "oauth", refresh, access: "", expires: 0 }
+    const got = await plugin.auth.refresh(() => auth0, { id: "infinall" })
+    const auth = { ...auth0, ...got }
+    const models = await plugin.provider.models({ id: "infinall" }, { auth })
+    process.stdout.write(JSON.stringify({ models }) + "\n")
+  } else {
+    throw new Error(`unknown step ${which}`)
+  }
+} catch (err) {
+  fail(which, err)
+}

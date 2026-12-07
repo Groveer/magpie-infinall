@@ -1,0 +1,96 @@
+// A test runner for the plugin against a live mock.
+//
+// Each test spawns a child Node process that imports the plugin fresh, so
+// the plugin's constants read INFINALL_BASE / INFINALL_CREDITS_BASE off the
+// mock's loopback port (ESM reads its module constants once, and the mock
+// has to be up before the plugin is imported).
+
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { startMock } from "./mock.mjs"
+
+const RUNNER = new URL("plugin-runner.mjs", import.meta.url)
+
+// runOne spawns a child that imports the plugin against one mock, and
+// returns what the child printed as a JSON value. The child exits 1 and
+// carries the error in its JSON when a step failed.
+async function runOne(env, which) {
+  const mock = await startMock({ rotated: !!env.rotated })
+  try {
+    const fullEnv = {
+      ...process.env,
+      INFINALL_BASE: mock.base,
+      INFINALL_CREDITS_BASE: mock.base,
+      INFINALL_REFRESH: env.refresh ?? mock.refresh,
+      INFINALL_ROTATED: env.rotated ? "1" : "",
+      INFINALL_IMAGE: env.image ? "1" : "",
+    }
+    const child = spawn(process.execPath, [RUNNER.pathname, which], {
+      env: fullEnv,
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+    let out = ""
+    let err = ""
+    child.stdout.on("data", (c) => (out += c))
+    child.stderr.on("data", (c) => (err += c))
+    const code = await new Promise((resolve) => child.on("close", resolve))
+    if (code !== 0) {
+      throw new Error(`runner ${which} failed (exit ${code}): ${err || out}`)
+    }
+    return JSON.parse(out.trim().split("\n").filter(Boolean).pop())
+  } finally {
+    await mock.stop()
+  }
+}
+
+test("the plugin loads, signs in and lists models", async () => {
+  const got = await runOne({}, "load")
+  assert.equal(got.provider, "infinall")
+  assert.equal(got.name, "Infinall")
+  assert.equal(got.method, "api")
+  assert.ok(got.authorize === "success", got.authorizeError)
+  assert.ok(got.models["claude-opus-5-5"], "the catalog lists the known model")
+  assert.equal(got.models["claude-opus-5-5"].api.npm, "@ai-sdk/openai-compatible")
+})
+
+test("a bad refresh_token fails to authorize", async () => {
+  const got = await runOne({ refresh: "not-the-right-token" }, "load")
+  assert.equal(got.authorize, "failed")
+  assert.match(got.authorizeError, /被拒绝|无效|refresh/)
+})
+
+test("a rotated refresh_token is kept on renewal", async () => {
+  const got = await runOne({ rotated: true }, "refresh")
+  assert.equal(got.renewed, true)
+  assert.match(got.refresh, /^rotated-/, "kept the rotated cookie")
+  assert.ok(got.expires > Date.now())
+})
+
+test("loader.fetch streams an OpenAI chat completion", async () => {
+  const got = await runOne({}, "chat")
+  assert.equal(got.status, 200)
+  assert.match(got.text, /data: /, "streams OpenAI chunks")
+  assert.match(got.text, /claude-opus-5-5/, "routes the model")
+  assert.match(got.text, /Hello, world!/, "the answer's text arrives")
+})
+
+test("the chat request carries the multipart fields", async () => {
+  const got = await runOne({}, "multipart")
+  assert.ok(got.chatRequest, "the chat POST was made")
+  assert.match(got.chatRequest.body, /name="message"/)
+  assert.match(got.chatRequest.body, /hello/)
+  assert.match(got.chatRequest.body, /name="model"/)
+  assert.match(got.chatRequest.body, /claude-opus-5-5/)
+})
+
+test("the usage card reads the account's credit", async () => {
+  const got = await runOne({}, "usage")
+  assert.ok(got.usage.user, "the card names the account")
+  assert.equal(got.usage.credits, "42.5")
+})
+
+test("the image catalog is listed alongside the chat models", async () => {
+  const got = await runOne({ image: true }, "image")
+  assert.ok(got.models["gpt-image-2"], "the image model is listed")
+})
