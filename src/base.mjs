@@ -28,7 +28,7 @@ export const CREDITS = TEST_CREDITS || "https://api.infinall.ai"
 
 // The chat and image catalog endpoints, on the app origin.
 export const modelsURL = (which) =>
-  which === "image" ? `${ORIGIN}/chat/api/create/models` : `${ORIGIN}/chat/api/models`
+  which === "image" ? `${APP_API}/chat/api/create/models` : `${APP_API}/chat/api/models`
 
 // magpie is told an OpenAI-compatible package: it builds OpenAI-shaped
 // requests (chat completions, embeddings) and sends them to the loader's

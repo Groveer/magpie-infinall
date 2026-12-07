@@ -4,7 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3]
+
+### Fixed
+
+- Model catalog endpoint paths were wrong: they pointed at origin-rooted
+  `/chat/api/models` which returns an HTML 404 page. The real endpoints are
+  under the API prefix — `/api/v1/chat/api/models` (chat) and
+  `/api/v1/chat/api/create/models` (image). Verified against the live host.
+- The image catalog answers under an `image` key (`{"image":[...]}`), not
+  `data[]`/`models[]`; fetchCatalog now extracts it. This was the
+  "读取模型列表失败" failure on a fresh sign-in.
+
 ## [0.1.2]
+
 
 ### Fixed
 

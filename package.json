@@ -1,6 +1,6 @@
 {
   "name": "magpie-infinall",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Infinall (app.infinall.ai) provider plugin for magpie: one refresh_token cookie, the upstream chat catalog, an OpenAI translation layer.",
   "type": "module",
   "author": "magpie-infinall contributors",

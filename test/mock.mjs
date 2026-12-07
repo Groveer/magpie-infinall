@@ -93,25 +93,25 @@ export async function startMock({ rotated = false } = {}) {
         return
       }
 
-      if (path === "/chat/api/models") {
+      if (path === "/api/v1/chat/api/models") {
         if (!access) {
           res.writeHead(401, { "Content-Type": "application/json" })
           res.end(JSON.stringify({ error: { message: "no access" } }))
           return
         }
         res.writeHead(200, { "Content-Type": "application/json" })
-        res.end(JSON.stringify({ data: CHAT_CATALOG }))
+        res.end(JSON.stringify({ models: CHAT_CATALOG }))
         return
       }
 
-      if (path === "/chat/api/create/models") {
+      if (path === "/api/v1/chat/api/create/models") {
         if (!access) {
           res.writeHead(401, { "Content-Type": "application/json" })
           res.end(JSON.stringify({ error: { message: "no access" } }))
           return
         }
         res.writeHead(200, { "Content-Type": "application/json" })
-        res.end(JSON.stringify({ data: IMAGE_CATALOG }))
+        res.end(JSON.stringify({ image: IMAGE_CATALOG }))
         return
       }
 

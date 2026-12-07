@@ -198,7 +198,12 @@ export async function fetchCatalog({ access, which = "chat", signal } = {}) {
   })
   if (!res.ok) throw errorOf(res.status, res.text, "读取模型列表")
   const body = jsonOf(res.text)
-  const list = Array.isArray(body?.data) ? body.data : Array.isArray(body?.data?.models) ? body.data.models : Array.isArray(body?.models) ? body.models : []
+  // the catalog is keyed by kind: chat lists under models, image under image
+  const list = Array.isArray(body?.data) ? body.data
+    : Array.isArray(body?.data?.models) ? body.data.models
+    : Array.isArray(body?.models) ? body.models
+    : Array.isArray(body?.image) ? body.image
+    : []
   return { models: list }
 }
 
