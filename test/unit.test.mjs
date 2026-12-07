@@ -156,4 +156,13 @@ test("normalizeRefresh reads a pasted cookie value", () => {
   assert.equal(normalizeRefresh('refresh_token=abcdefghij; Path=/'), "abcdefghij")
   assert.throws(() => normalizeRefresh(""), /refresh_token/)
   assert.throws(() => normalizeRefresh("short"), /太短/)
+  // a whole cookie string carrying refresh_token among others
+  assert.equal(
+    normalizeRefresh("_ga=GA1.2.1; refresh_token=abcdefghij; theme=dark"),
+    "abcdefghij",
+  )
+  // a long opaque token is accepted (Infinall's is bigger than 512)
+  const long = "a".repeat(600)
+  assert.equal(normalizeRefresh(long), long)
+  assert.throws(() => normalizeRefresh("a".repeat(5000)), /太长/)
 })

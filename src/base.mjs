@@ -59,14 +59,17 @@ export function normalizeRefresh(raw) {
   let token = String(raw ?? "").trim()
   if (!token) throw new Error("请粘贴 refresh_token（浏览器里 app.infinall.ai 的 cookie）")
   token = token.replace(/^["']|["']$/g, "").trim()
-  // a whole Set-Cookie line, or "name=value"
-  const m = token.match(/(?:^|[;,\s])refresh_token\s*=\s*([^;,\s]+)/i)
+  // a whole Set-Cookie line, "name=value", or a pasted cookie string that
+  // happens to carry several cookies — pull the refresh_token out of it.
+  const m = token.match(/refresh_token\s*=\s*([^;,\s]+)/i)
   if (m) token = m[1].trim()
   token = token.replace(/^Bearer\s+/i, "").trim()
   if (!token) throw new Error("请粘贴 refresh_token（浏览器里 app.infinall.ai 的 cookie）")
   if (/\s/.test(token)) throw new Error("refresh_token 里不能有空格或换行")
   if (token.length < 8) throw new Error("refresh_token 太短，请检查是否复制完整")
-  if (token.length > 512) throw new Error("refresh_token 太长，请检查是否粘贴了别的内容")
+  // Infinall's refresh_token is a long opaque value; the ceiling is only
+  // here to catch a whole page of text pasted by mistake.
+  if (token.length > 4096) throw new Error("refresh_token 太长，请检查是否粘贴了别的内容")
   return token
 }
 

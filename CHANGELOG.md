@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2]
+
+### Fixed
+
+- `normalizeRefresh` no longer rejects Infinall's long `refresh_token` — the
+  cap was 512 chars but the real token is longer; raised to 4096. A whole
+  cookie string carrying `refresh_token=` among other cookies is also
+  extracted (previously only matched at the start of the line).
+
 ## [0.1.1]
 
 ### Security
