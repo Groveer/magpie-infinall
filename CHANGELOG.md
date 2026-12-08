@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.8]
+
+### Fixed
+
+- Wait for complete tool calls before sending them to the client. Retry a truncated
+  or malformed call once, and report an error if the retry also fails.
+- Use the stored auth object Magpie supplies to the refresh hook so it can save
+  renewed Infinall credentials.
+
+## [0.2.7]
+
+### Fixed
+
+- **A long answer arrived in one burst at the end, if at all.** The run's event stream is not a
+  stream for a long reply: the connection drops after about half a minute (a context event, the
+  model, a ping, then close) while the run goes on writing, and a finished run is replayed in
+  full. The answer is now read from the run's own record — `GET /chat/api/runs/<id>`, whose
+  `content` grows as the model writes — and every look hands on only the part not sent yet.
+  Measured on a three-thousand-word HTML answer: 23 chunks over the run, about 1.2 seconds apart,
+  instead of nothing until the end. The SSE reader is gone with it.
+
 ## [0.2.6]
 
 ### Fixed

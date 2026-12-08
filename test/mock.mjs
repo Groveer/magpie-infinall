@@ -39,15 +39,9 @@ export const CHAT_CATALOG = [
 
 export const IMAGE_CATALOG = [{ id: "gpt-image-2", display_name: "Image 2" }]
 
-// the answer the mock's chat streams, as SSE events
-export function chatEvents(text, { routed } = {}) {
-  const parts = []
-  if (routed) parts.push(`data: ${JSON.stringify({ type: "model", model: routed })}`)
-  for (const chunk of text.match(/[\s\S]{1,4}/g) ?? []) parts.push(`data: ${JSON.stringify(chunk)}`)
-  parts.push(`data: ${JSON.stringify({ type: "run_end", status: "ok" })}`)
-  parts.push("data: [DONE]")
-  return parts.map((line) => `${line}\n\n`).join("")
-}
+// GROW_LOOKS is how many looks at a growing run's record it takes to write
+// its whole answer.
+const GROW_LOOKS = 3
 
 // startMock brings up a mock server and returns the handles tests use.
 // stopMock shuts it down.
@@ -55,9 +49,7 @@ export async function startMock({
   rotated = false,
   tokenInBody = false,
   answer = "Hello, world!",
-  replay = false,
-  silent = false,
-  storedAnswer,
+  grows = false,
   failOnce = [],
 } = {}) {
   // paths that answer a 500 on the first look only: the upstream does that
@@ -69,7 +61,8 @@ export async function startMock({
   // remembers its own rotation can renew again, and one that reads magpie's
   // stale copy cannot)
   let current = REFRESH
-  let answers = [].concat(answer)
+  const answers = [].concat(answer)
+  const runs = new Map()
 
   const rotate = () => {
     if (!rotated) return null
@@ -179,35 +172,13 @@ export async function startMock({
           return
         }
         const runId = `run-${randomUUID()}`
+        runs.set(runId, { answer: answers.length > 1 ? answers.shift() : answers[0], looks: 0 })
         res.writeHead(200, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ data: { run_id: runId } }))
         return
       }
 
-      const runMatch = path.match(/^\/api\/v1\/chat\/api\/runs\/([^/]+)\/events$/)
-      if (runMatch) {
-        if (!access) {
-          res.writeHead(401, { "Content-Type": "application/json" })
-          res.end(JSON.stringify({ error: { message: "no access" } }))
-          return
-        }
-        res.writeHead(200, { "Content-Type": "text/event-stream" })
-        // the real upstream replays a finished run on the same stream: with
-        // replay on, the mock does too, so a reader that stops at the run's
-        // end shows up as not doubling the answer
-        if (silent) {
-          // and it sometimes closes a stream before the run answers, with
-          // the answer only to be read from the run itself
-          res.end(`id: 1\ndata: {"type":"model","model":"claude-opus-5-5"}\n\n`)
-          return
-        }
-        const run = chatEvents(answers.length > 1 ? answers.shift() : answers[0], { routed: "claude-opus-5-5" })
-        res.end(replay ? run + run : run)
-        return
-      }
-
-      // a run's own record, which is where an answer the stream never said
-      // is read from
+      // a run's own record: the answer as it has been written so far
       const runOne = path.match(/^\/api\/v1\/chat\/api\/runs\/([^/]+)$/)
       if (runOne) {
         if (!access) {
@@ -215,15 +186,23 @@ export async function startMock({
           res.end(JSON.stringify({ error: { message: "no access" } }))
           return
         }
+        const id = runOne[1]
+        const run = runs.get(id)
+        run.looks += 1
+        // without grows the run is already finished on the first look;
+        // with it, three looks are enough to write the whole answer
+        const part = grows ? Math.min(run.looks, GROW_LOOKS) : GROW_LOOKS
+        const written = run.answer.slice(0, Math.ceil((run.answer.length * part) / GROW_LOOKS))
+        const done = part >= GROW_LOOKS
         res.writeHead(200, { "Content-Type": "application/json" })
         res.end(
           JSON.stringify({
-            id: runOne[1],
+            id,
             conversation_id: "conversation-mock",
-            status: "done",
+            status: done ? "done" : "running",
             assistant_seq: 1,
-            content: storedAnswer ?? (silent ? answer : ""),
-            model: "claude-opus-5-5",
+            content: written,
+            model: done ? "claude-opus-5-5" : null,
           }),
         )
         return

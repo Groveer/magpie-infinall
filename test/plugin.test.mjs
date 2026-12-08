@@ -20,9 +20,7 @@ async function runOne(env, which) {
     rotated: !!env.rotated,
     tokenInBody: !!env.tokenInBody,
     answer: env.answer,
-    replay: !!env.replay,
-    silent: !!env.silent,
-    storedAnswer: env.storedAnswer,
+    grows: !!env.grows,
     failOnce: env.failOnce ?? [],
   })
   try {
@@ -140,12 +138,14 @@ function said(body) {
     .join("")
 }
 
-test("an answer the stream never said is read from the run itself", async () => {
-  // the upstream closes the stream before the run answers, now and then:
-  // answering with nothing reads as a failed turn everywhere above
-  const got = await runOne({ silent: true }, "chat")
+test("an answer written while the reader watches arrives whole", async () => {
+  // the run's record grows as it writes: every look shows a little more,
+  // and only the part not handed on yet is passed along
+  const got = await runOne({ grows: true }, "chat")
   assert.equal(got.status, 200)
-  assert.equal(said(got.text), "Hello, world!", "the answer came from the run, not the stream")
+  assert.equal(said(got.text), "Hello, world!", "the answer arrives once, in its parts")
+  const parts = got.text.split("\n").filter((line) => line.startsWith("data: {") && line.includes('"content"'))
+  assert.ok(parts.length > 1, "it was handed on as it was written, not in one piece")
 })
 
 test("loader.fetch streams an OpenAI chat completion", async () => {
@@ -154,14 +154,6 @@ test("loader.fetch streams an OpenAI chat completion", async () => {
   assert.match(got.text, /data: /, "streams OpenAI chunks")
   assert.match(got.text, /claude-opus-5-5/, "routes the model")
   assert.equal(said(got.text), "Hello, world!", "the answer's text arrives")
-})
-
-test("an answer the upstream replays on the same stream arrives once", async () => {
-  // the real upstream resends a finished run after run_end and [DONE]: a
-  // reader that waits for the connection to close gets the answer twice
-  const got = await runOne({ replay: true }, "chat")
-  const answer = said(got.text)
-  assert.equal(answer, "Hello, world!", "one answer, not two")
 })
 
 test("a fenced tool call comes back as an OpenAI tool_call", async () => {
@@ -193,14 +185,15 @@ test("a truncated call is retried before any tools reach the client", async () =
   assert.equal(failed.text, "")
 })
 
-test("a complete stored tool call replaces a truncated stream", async () => {
+test("a long tool call is emitted once the growing run is complete", async () => {
   const path = `${"folder/".repeat(1000)}note.md`
-  const storedAnswer = `\`\`\`tool_call\n${JSON.stringify({ name: "read_file", arguments: { path } })}\n\`\`\``
-  const got = await runOne({ answer: [storedAnswer.slice(0, 5200), "Unexpected retry"], storedAnswer }, "tools")
+  const answer = `\`\`\`tool_call\n${JSON.stringify({ name: "read_file", arguments: { path } })}\n\`\`\``
+  const got = await runOne({ answer, grows: true }, "tools")
   const choices = got.text.split("\n").filter((line) => line.startsWith("data: {"))
     .map((line) => JSON.parse(line.slice(6)).choices[0])
   const calls = choices.flatMap((choice) => choice.delta?.tool_calls ?? [])
   assert.deepEqual(calls.map((call) => JSON.parse(call.function.arguments)), [{ path }])
+  assert.equal(said(got.text), "")
   assert.equal(choices.at(-1).finish_reason, "tool_calls")
 })
 

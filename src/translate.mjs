@@ -294,7 +294,6 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
 
   const run = (message, fn) => runChat({
     access, message, history, model: modelId, title, signal,
-    incomplete: (text) => parseToolCalls(text, toolNames).invalid,
     fn,
   })
   const task = run(message, (event) => {

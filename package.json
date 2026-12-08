@@ -1,6 +1,6 @@
 {
   "name": "magpie-infinall",
-  "version": "0.2.6",
+  "version": "0.2.8",
   "description": "Infinall (app.infinall.ai) provider plugin for magpie: sign in with the account's email and password, the upstream chat catalog, an OpenAI translation layer.",
   "type": "module",
   "author": "magpie-infinall contributors",
