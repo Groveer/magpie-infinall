@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.6]
+
+### Fixed
+
+- **A long answer took a minute to appear, and read as no answer at all.** The reply was
+  assembled after the run ended, so a chat that writes a document — an HTML file, a
+  patch — showed nothing until it was finished: 78 seconds to the first byte on a
+  measured run, while the filter in front of it gave up long before. The answer now
+  streams with the run's own events, a few characters at a time gathered into chunks
+  worth sending. A ` ```tool_call ` fence is still held back while it arrives and
+  delivered as a tool_call when it closes, so the tool shim is unchanged.
+- **A run that says nothing on its stream is waited on, not given up on.** The stream
+  can close early while the run is still writing; the run's record was read at that
+  moment, still empty, and the turn failed. It is now polled until the run says it is
+  done (up to two minutes), and its `content` is the answer.
+
 ## [0.2.5]
 
 ### Fixed

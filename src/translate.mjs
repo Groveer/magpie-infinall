@@ -13,11 +13,8 @@
 // the infinall-bridge uses). The preamble is folded into the message and
 // stripped from the answer.
 //
-// The answer is streamed to magpie only once the upstream run has ended:
-// the text has to be read in full to run the tool-call shim over it, so
-// the OpenAI stream is assembled after the fact. A chat without tools
-// shows nothing until the run finishes — that is a trade-off of the
-// in-band tool channel, not a bug.
+// Plain chat text streams as it arrives. With tools enabled, hold the
+// reply until all its calls are complete so a retry cannot repeat a call.
 //
 // The system message and the tool preamble are folded into the message
 // that is sent, never into the history: OpenAI resends the system prompt
@@ -243,92 +240,126 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
   const { message, history, title } = splitMessages(json.messages ?? [], toolPreamble)
 
   const id = `chatcmpl-${randomUUID().replace(/-/g, "").slice(0, 24)}`
-  const created = Math.floor(Date.now() / 1000)
+  let routed = ""
+  let status = ""
 
-  const run = (message) => runChat({
+  const model = () => routed || modelId || json.model || "infinall"
+  const chunkLine = (delta, finish = "") =>
+    `data: ${JSON.stringify(streamChunk(id, model(), { delta, finish }))}\n\n`
+  const emptyAnswer = () => {
+    const err = new Error(
+      `模型 ${model()} 这次没有返回任何内容（run 状态：${status || "未知"}），可以重试或换一个模型`,
+    )
+    err.signIn = ""
+    return err
+  }
+
+  // The stream handed to the client, written to as the answer arrives. An
+  // answer held back until the run ended took over a minute to appear on a
+  // long reply, and read as no answer at all.
+  const encoder = new TextEncoder()
+  let controller = null
+  let closed = false
+  const out = new ReadableStream({
+    start(c) {
+      controller = c
+    },
+    cancel() {
+      closed = true
+    },
+  })
+  const write = (delta, finish = "") => {
+    if (!controller || closed) return
+    controller.enqueue(encoder.encode(chunkLine(delta, finish)))
+  }
+  const endOut = () => {
+    if (!controller || closed) return
+    closed = true
+    controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+    controller.close()
+  }
+  const failOut = (err) => {
+    if (!controller || closed) return
+    closed = true
+    controller.error(err)
+  }
+  // the client's first chunk says who is answering, before anything else
+  write({ role: "assistant", content: "" })
+
+  let said = false
+  let firstSeen
+  const seen = new Promise((resolve) => {
+    firstSeen = resolve
+  })
+
+  const run = (message, fn) => runChat({
     access, message, history, model: modelId, title, signal,
     incomplete: (text) => parseToolCalls(text, toolNames).invalid,
+    fn,
   })
-  let reply = await run(message)
-  let parsed = parseToolCalls(reply.text, toolNames)
-  if (parsed.invalid) {
-    // Nothing from the first attempt has reached the client, so regenerating
-    // the turn cannot repeat any tool side effects.
-    reply = await run(`${message}\n\nThe previous tool call was incomplete or invalid and none of its calls ran. Retry the requested action with a shorter tool call and complete both the JSON and the closing fence. If the task needs large content, use several smaller tool turns when supported.`)
-    parsed = parseToolCalls(reply.text, toolNames)
-    if (parsed.invalid || !parsed.calls.length) {
-      throw new Error("Infinall did not return a complete tool call after retrying. Try breaking the requested action into smaller steps.")
+  const task = run(message, (event) => {
+    if (!said) {
+      said = true
+      firstSeen()
     }
-  }
-  const model = reply.model || modelId || json.model || "infinall"
-  const calls = parsed.calls
-  const finish = calls.length ? "tool_calls" : "stop"
-
-  // An answer with nothing in it is not an answer: everywhere above, a
-  // completed reply that said nothing reads as a failed turn (and magpie
-  // retries the group's next member), so say so here where the model and
-  // the run's own status are known.
-  if (!calls.length && !parsed.text.trim()) {
-    const err = new Error(`模型 ${model} 这次没有返回任何内容（run 状态：${reply.status || "未知"}），可以重试或换一个模型`)
-    err.signIn = ""
-    throw err
-  }
-
-  const base = {
-    id,
-    created,
-    model,
-    provider: PROVIDER,
-  }
+    if (event.type === "model") routed = event.model
+    if (event.type === "text" && wantStream && !toolNames.length) write({ content: event.text })
+  }).then(async (reply) => {
+    let parsed = parseToolCalls(reply.text, toolNames)
+    if (parsed.invalid) {
+      reply = await run(`${message}\n\nThe previous tool call was incomplete or invalid and none of its calls ran. Retry the task with a shorter tool call and complete both the JSON and the closing fence. For large content, use multiple smaller tool turns when supported.`)
+      parsed = parseToolCalls(reply.text, toolNames)
+      if (parsed.invalid || !parsed.calls.length) {
+        throw new Error("Infinall did not return a complete tool call after retrying. Try breaking the requested action into smaller steps.")
+      }
+    }
+    routed = reply.model || routed
+    status = reply.status
+    if (!parsed.calls.length && !parsed.text) throw emptyAnswer()
+    return parsed
+  })
 
   if (!wantStream) {
-    const message_out = {
-      role: "assistant",
-      content: parsed.text,
-      ...(calls.length ? { tool_calls: openaiToolCalls(calls) } : {}),
-    }
+    const parsed = await task
+    const calls = openaiToolCalls(parsed.calls)
     return new Response(
       JSON.stringify({
-        ...base,
+        id,
         object: "chat.completion",
-        choices: [{ index: 0, message: message_out, finish_reason: finish }],
+        created: Math.floor(Date.now() / 1000),
+        model: model(),
+        provider: PROVIDER,
+        choices: [{
+          index: 0,
+          message: {
+            role: "assistant",
+            content: parsed.text,
+            ...(calls.length ? { tool_calls: calls } : {}),
+          },
+          finish_reason: calls.length ? "tool_calls" : "stop",
+        }],
       }),
       { status: 200, headers: { "Content-Type": "application/json" } },
     )
   }
 
-  const chunks = []
-  const push = (delta, finishReason = "") => {
-    const chunk = streamChunk(id, model, { delta, finish: finishReason })
-    chunks.push(`data: ${JSON.stringify(chunk)}\n\n`)
-  }
-  push({ role: "assistant", content: "" })
-  // the answer half of the split: a tool_call block is delivered as a
-  // tool_call delta, so it must not also be streamed as text
-  for (const c of parsed.text.match(/[\s\S]{1,512}/g) ?? []) {
-    push({ content: c })
-  }
-  if (calls.length) {
-    const oc = openaiToolCalls(calls)
-    // every call needs its own index: a shared index makes the SDK fold
-    // them into one
-    oc.forEach((call, i) => {
-      push({
-        tool_calls: [
-          {
-            index: i,
-            id: call.id,
-            type: "function",
-            function: { name: call.function.name, arguments: call.function.arguments },
-          },
-        ],
-      })
-    })
-  }
-  push({}, finish)
-  chunks.push("data: [DONE]\n\n")
+  // Preserve an HTTP error if the upstream fails before its first event.
+  await Promise.race([seen, task])
 
-  return new Response(chunks.join(""), {
+  // the answer is on its way: finish the stream as the run ends
+  task.then(
+    (parsed) => {
+      if (toolNames.length && parsed.text) write({ content: parsed.text })
+      openaiToolCalls(parsed.calls).forEach((call, index) => {
+        write({ tool_calls: [{ ...call, index }] })
+      })
+      write({}, parsed.calls.length ? "tool_calls" : "stop")
+      endOut()
+    },
+    (err) => failOut(err),
+  )
+
+  return new Response(out, {
     status: 200,
     headers: {
       "Content-Type": "text/event-stream; charset=utf-8",
@@ -337,4 +368,3 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
     },
   })
 }
-

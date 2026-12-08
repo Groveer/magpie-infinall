@@ -69,8 +69,15 @@ try {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: "claude-opus-5-5", messages: [{ role: "user", content: "hi" }], stream: true }),
     })
-    const text = await res.text()
-    process.stdout.write(JSON.stringify({ status: res.status, text }) + "\n")
+    // a stream that breaks mid-answer throws here, as it does for magpie
+    let text = ""
+    let error = ""
+    try {
+      text = await res.text()
+    } catch (err) {
+      error = err?.message ?? String(err)
+    }
+    process.stdout.write(JSON.stringify({ status: res.status, text, error }) + "\n")
   } else if (which === "tools") {
     // one tool offered, streamed: the fenced call the model writes has to
     // come back as an OpenAI tool_call delta, not as answer text
@@ -95,10 +102,16 @@ try {
         ],
       }),
     })
-    const text = await res.text()
+    let text = ""
+    let error = ""
+    try {
+      text = await res.text()
+    } catch (err) {
+      error = String(err?.message ?? err)
+    }
     const log = await (await fetch(`${process.env.INFINALL_BASE}/__log`)).json()
     const chatRequest = log.requests.find((r) => r.path === "/api/v1/chat/api/chat")
-    process.stdout.write(JSON.stringify({ status: res.status, text, chatRequest }) + "\n")
+    process.stdout.write(JSON.stringify({ status: res.status, text, error, chatRequest }) + "\n")
   } else if (which === "multipart") {
     const auth = { type: "oauth", refresh, access: "", expires: 0 }
     const loader = await plugin.auth.loader(async () => auth, { id: "infinall" })

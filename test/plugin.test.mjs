@@ -126,17 +126,26 @@ test("a run that answers nothing is a failure, not an empty reply", async () => 
   // a completed reply with nothing in it reads as a broken turn up the
   // stack, so it is reported as one here, naming the model
   const got = await runOne({ answer: "" }, "chat")
-  assert.equal(got.status, 502)
-  assert.match(got.text, /没有返回任何内容/)
-  assert.match(got.text, /claude-opus-5-5/)
+  assert.match(got.error, /没有返回任何内容/, "the stream is broken, not completed empty")
+  assert.match(got.error, /claude-opus-5-5/)
 })
+
+// said joins the answer out of an OpenAI SSE stream, the way a client reads
+// it: the text arrives in deltas now, not in one piece.
+function said(body) {
+  return body
+    .split("\n")
+    .filter((line) => line.startsWith("data: {") && line.includes('"content"'))
+    .map((line) => JSON.parse(line.slice(6)).choices[0].delta.content ?? "")
+    .join("")
+}
 
 test("an answer the stream never said is read from the run itself", async () => {
   // the upstream closes the stream before the run answers, now and then:
   // answering with nothing reads as a failed turn everywhere above
   const got = await runOne({ silent: true }, "chat")
   assert.equal(got.status, 200)
-  assert.match(got.text, /Hello, world!/, "the answer came from the run, not the stream")
+  assert.equal(said(got.text), "Hello, world!", "the answer came from the run, not the stream")
 })
 
 test("loader.fetch streams an OpenAI chat completion", async () => {
@@ -144,18 +153,14 @@ test("loader.fetch streams an OpenAI chat completion", async () => {
   assert.equal(got.status, 200)
   assert.match(got.text, /data: /, "streams OpenAI chunks")
   assert.match(got.text, /claude-opus-5-5/, "routes the model")
-  assert.match(got.text, /Hello, world!/, "the answer's text arrives")
+  assert.equal(said(got.text), "Hello, world!", "the answer's text arrives")
 })
 
 test("an answer the upstream replays on the same stream arrives once", async () => {
   // the real upstream resends a finished run after run_end and [DONE]: a
   // reader that waits for the connection to close gets the answer twice
   const got = await runOne({ replay: true }, "chat")
-  const answer = got.text
-    .split("\n")
-    .filter((line) => line.startsWith("data: {") && line.includes('"content"'))
-    .map((line) => JSON.parse(line.slice(6)).choices[0].delta.content ?? "")
-    .join("")
+  const answer = said(got.text)
   assert.equal(answer, "Hello, world!", "one answer, not two")
 })
 
@@ -184,9 +189,8 @@ test("a truncated call is retried before any tools reach the client", async () =
   assert.doesNotMatch(got.text, /unfinished|```tool_call/)
 
   const failed = await runOne({ answer: truncated }, "tools")
-  assert.equal(failed.status, 502)
-  assert.match(failed.text, /complete tool call after retrying/)
-  assert.doesNotMatch(failed.text, /unfinished|```tool_call/)
+  assert.match(failed.error, /complete tool call after retrying/)
+  assert.equal(failed.text, "")
 })
 
 test("a complete stored tool call replaces a truncated stream", async () => {
