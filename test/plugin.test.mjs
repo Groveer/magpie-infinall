@@ -8,7 +8,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { startMock } from "./mock.mjs"
+import { BAD_PASSWORD, startMock } from "./mock.mjs"
 
 const RUNNER = new URL("plugin-runner.mjs", import.meta.url)
 
@@ -16,7 +16,7 @@ const RUNNER = new URL("plugin-runner.mjs", import.meta.url)
 // returns what the child printed as a JSON value. The child exits 1 and
 // carries the error in its JSON when a step failed.
 async function runOne(env, which) {
-  const mock = await startMock({ rotated: !!env.rotated })
+  const mock = await startMock({ rotated: !!env.rotated, tokenInBody: !!env.tokenInBody })
   try {
     const fullEnv = {
       ...process.env,
@@ -71,9 +71,18 @@ test("signing in logs in and leaves the catalog to the models hook", async () =>
 })
 
 test("a wrong password fails to authorize", async () => {
-  const got = await runOne({ password: "wrong-password" }, "load")
+  const got = await runOne({ password: BAD_PASSWORD }, "load")
   assert.equal(got.authorize, "failed")
   assert.match(got.authorizeError, /邮箱或密码/)
+})
+
+test("a login that hands the cookie back in the body still signs in", async () => {
+  // Infinall answers with a Set-Cookie; a login that puts the token in the
+  // body instead is the same sign-in, and failing on the shape of the
+  // answer would report a working password as wrong.
+  const got = await runOne({ tokenInBody: true }, "authorize-only")
+  assert.equal(got.authorize, "success", got.authorizeError)
+  assert.ok(got.refresh, "the token from the body is kept as the cookie")
 })
 
 test("a rotated refresh_token is kept on renewal", async () => {

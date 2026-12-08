@@ -21,7 +21,7 @@ magpie reads the plugin's `magpie` manifest in `package.json` and lists "Infinal
 
 That's the whole credential. The plugin logs in, keeps the cookie the login sets, and renews it on its own clock; your browser session is not touched, and signing in from magpie does not sign your browser out.
 
-The password is kept in magpie's own credential store (the same place an API key would be) and is only ever sent to `app.infinall.ai/api/v1/auth/login`. Signing the account out of every session in Infinall, or changing the password, ends the plugin's session too — enter the new password in magpie to sign in again.
+The password is kept — in plain text, in magpie's own credential file `plugin-auth.json` (mode `0600`), the same place an API key would be — and is only ever sent to `app.infinall.ai/api/v1/auth/login`. Signing the account out of every session in Infinall, or changing the password, ends the plugin's session too — enter the new password in magpie to sign in again.
 
 If you would rather not give the plugin your password, Infinall also accepts an email + OTP sign-in; that flow is not implemented here (magpie has no step to ask for a code mid-login), so the email + password is what this plugin offers.
 

@@ -154,7 +154,7 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
               access,
               expires,
               accountId: email,
-              metadata: metadataOf({ email, accountId: email }),
+              metadata: metadataOf({ email }),
             }
           },
         },

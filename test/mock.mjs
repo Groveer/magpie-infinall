@@ -12,9 +12,6 @@ import { createHmac, randomUUID } from "node:crypto"
 // a refresh_token the mock accepts
 export const REFRESH = "mock-refresh-token-abcdefghijklmnopqrstuvwxyz"
 
-// a refresh_token the mock rejects (a wrong one turns a 401 away)
-export const BAD_REFRESH = "not-the-right-token"
-
 // the account the mock signs in with, and a password it turns away
 export const EMAIL = "test@example.com"
 export const PASSWORD = "correct-horse-battery-staple"
@@ -54,7 +51,7 @@ export function chatEvents(text, { routed } = {}) {
 
 // startMock brings up a mock server and returns the handles tests use.
 // stopMock shuts it down.
-export async function startMock({ rotated = false } = {}) {
+export async function startMock({ rotated = false, tokenInBody = false } = {}) {
   const requests = []
   // which cookie the refresh endpoint takes next: the original, then, once
   // rotated, the rotated value on every later call (so a session that
@@ -96,11 +93,14 @@ export async function startMock({ rotated = false } = {}) {
         }
         // a login mints a fresh session: the cookie starts at the original
         current = REFRESH
-        res.writeHead(200, {
-          "Content-Type": "application/json",
-          "Set-Cookie": `refresh_token=${REFRESH}; Path=/; HttpOnly`,
-        })
-        res.end(JSON.stringify({ success: true, data: { email: EMAIL, userId: "user-mock", accessToken: makeJwt() } }))
+        const headers = { "Content-Type": "application/json" }
+        const data = { email: EMAIL, userId: "user-mock", accessToken: makeJwt() }
+        // a login that hands the token back in the body rather than a
+        // Set-Cookie: the plugin reads either
+        if (tokenInBody) data.refreshToken = REFRESH
+        else headers["Set-Cookie"] = `refresh_token=${REFRESH}; Path=/; HttpOnly`
+        res.writeHead(200, headers)
+        res.end(JSON.stringify({ success: true, data }))
         return
       }
 
@@ -196,10 +196,8 @@ export async function startMock({ rotated = false } = {}) {
   return {
     base,
     refresh: REFRESH,
-    badRefresh: BAD_REFRESH,
     email: EMAIL,
     password: PASSWORD,
-    badPassword: BAD_PASSWORD,
     requests,
     setRotated(v) {
       rotated = v

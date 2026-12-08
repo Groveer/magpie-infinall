@@ -32,6 +32,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - `normalizeRefresh` from `src/base.mjs`: nothing pastes a cookie any more.
 
+### Fixed
+
+- A login that hands the `refresh_token` back in the response body instead
+  of a `Set-Cookie` now signs in, rather than reporting a working password
+  as wrong.
+- A rejected email or password names the way out (set a password under
+  **Settings → Security** first): Infinall answers a passwordless account
+  with the same `401` as a wrong password.
+- `normalizePassword` refuses an all-whitespace password; the reason shown
+  for a rejected request prefers the upstream's sentence over its
+  exception's name (`UnauthorizedException`).
+- The README says plainly that the password is kept in plain text in
+  magpie's `plugin-auth.json` (mode `0600`).
+
 ## [0.1.4]
 
 ### Fixed

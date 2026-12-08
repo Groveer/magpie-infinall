@@ -116,12 +116,15 @@ export function reasonOf(text) {
   const body = jsonOf(text)
   const said = [
     body?.error?.message,
-    typeof body?.error === "string" ? body.error : "",
     body?.message,
     body?.detail,
     body?.msg,
     body?.error_description,
     body?.data?.message,
+    // a bare `error` string is usually the exception's name
+    // ("UnauthorizedException"), which says nothing a person can act on —
+    // it goes last, after every field that holds a sentence.
+    typeof body?.error === "string" ? body.error : "",
   ].find((v) => typeof v === "string" && v.trim())
   const reason = said ?? String(text ?? "")
   return clip(redact(reason).replace(/\s+/g, " ").trim(), 200)
@@ -137,20 +140,28 @@ export function reasonOf(text) {
 // fetch a fresh cookie they did not need, and signing the account out
 // loses nothing but would re-login into the same block. So an HTML 403
 // reads as "blocked, retry later" and keeps the sign-in.
-export function errorOf(status, text, what) {
+//
+// A 401/403 means different things to different callers: a rejected
+// refresh_token signs the account out, while a rejected password has kept
+// nothing yet and has nothing to sign out of. `rejected` is what the
+// status turned away (the words for it), and `signIn` says whether magpie
+// should mark the account — so both paths share one table of statuses
+// instead of keeping two that drift apart.
+export function errorOf(status, text, what, { signIn = true, rejected = "refresh_token 无效或已过期" } = {}) {
   const reason = reasonOf(text)
   const tail = reason ? `：${reason}` : ""
+  const turned = { status, ...(signIn ? { signIn: "expired" } : {}) }
   if (status === 401) {
-    return new HttpError(`${what}被拒绝，refresh_token 无效或已过期（HTTP 401）${tail}`, { status, signIn: "expired" })
+    return new HttpError(`${what}被拒绝，${rejected}（HTTP 401）${tail}`, turned)
   }
   if (status === 403) {
     if (isHtml(text)) {
       return new HttpError(`${what}被上游网关拦截（HTTP 403），可能是访问频率受限，请稍后再试`, { status })
     }
-    return new HttpError(`${what}被拒绝，refresh_token 无效或已过期（HTTP 403）${tail}`, { status, signIn: "expired" })
+    return new HttpError(`${what}被拒绝，${rejected}（HTTP 403）${tail}`, turned)
   }
   if (status === 404) return new HttpError(`${what}失败，地址或端点不存在（HTTP 404）${tail}`, { status })
-  if (status === 429) return new HttpError(`${what}失败，请求过于频繁（HTTP 429）${tail}`, { status })
+  if (status === 429) return new HttpError(`${what}失败，请求过于频繁（HTTP 429），请稍后再试${tail}`, { status })
   if (status >= 500) return new HttpError(`${what}失败，服务端出错（HTTP ${status}）${tail}`, { status })
   return new HttpError(`${what}失败（HTTP ${status}）${tail}`, { status })
 }

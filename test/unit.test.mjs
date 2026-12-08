@@ -14,7 +14,7 @@ import {
 import { buildModels, entryOf, normalizeModel } from "../src/models.mjs"
 import { jwtExp, newRefresh } from "../src/session.mjs"
 import { sseEvents } from "../src/chat.mjs"
-import { normalizeEmail, normalizePassword } from "../src/login.mjs"
+import { loginError, normalizeEmail, normalizePassword } from "../src/login.mjs"
 import { errorOf } from "../src/http.mjs"
 
 test("errorOf reads an HTML 403 as a gateway block, not a sign-out", () => {
@@ -173,4 +173,38 @@ test("normalizeEmail reads the address a person types", () => {
 test("normalizePassword keeps the password exactly as typed", () => {
   assert.equal(normalizePassword("  spaced  "), "  spaced  ")
   assert.throws(() => normalizePassword(""), /密码/)
+  assert.throws(() => normalizePassword("   "), /密码/)
+})
+
+test("loginError reads a wrong password as such, and names the way out", () => {
+  const err = loginError(
+    401,
+    JSON.stringify({
+      statusCode: 401,
+      message: "Invalid credentials",
+      error: "UnauthorizedException",
+      errorCode: "INVALID_CREDENTIALS",
+    }),
+  )
+  assert.equal(err.status, 401)
+  assert.equal(err.signIn, "", "a failed login is not a sign-out")
+  assert.match(err.message, /邮箱或密码不正确/)
+  assert.match(err.message, /设置 → 安全/, "the way out of a passwordless account")
+  assert.match(err.message, /Invalid credentials/, "the upstream's own words")
+  assert.doesNotMatch(err.message, /UnauthorizedException/, "not its exception's name")
+})
+
+test("loginError keeps a gateway HTML 403 away from the password hint", () => {
+  const err = loginError(403, '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN"><HTML><HEAD><TITLE>502</TITLE>')
+  assert.equal(err.status, 403)
+  assert.equal(err.signIn, "")
+  assert.match(err.message, /网关拦截/)
+  assert.doesNotMatch(err.message, /设置 → 安全/, "a blocked request is not a wrong password")
+})
+
+test("loginError names a locked account, a throttled upstream, a broken one", () => {
+  assert.match(loginError(403, JSON.stringify({ errorCode: "ACCOUNT_LOCKED" })).message, /锁定/)
+  assert.match(loginError(429, "").message, /过于频繁/)
+  assert.match(loginError(503, "").message, /服务端/)
+  assert.match(loginError(404, "").message, /不存在/)
 })
