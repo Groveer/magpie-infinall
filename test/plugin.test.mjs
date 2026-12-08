@@ -98,13 +98,10 @@ test("a rotated refresh_token is kept on renewal", async () => {
   assert.ok(got.expires > Date.now())
 })
 
-test("a session that rotated keeps renewing with the rotated cookie", async () => {
-  // magpie never re-saves the rotated value in the retry path, so the
-  // session (one per getAuth) must remember it: two renewals on the SAME
-  // getAuth both succeed even though the mock takes only the rotated value
-  // on the second call.
+test("renewing again with a stale auth snapshot keeps the rotated cookie", async () => {
   const got = await runOne({ rotated: true }, "refresh-twice")
-  assert.equal(got.renewed, true, "second renewal went through with the rotated cookie")
+  assert.equal(got.renewed, true)
+  assert.match(got.refresh, /^rotated-/)
 })
 
 test("a 5xx on the model list is asked about once more", async () => {
@@ -170,6 +167,34 @@ test("a fenced tool call comes back as an OpenAI tool_call", async () => {
   assert.ok(!got.text.includes("```tool_call"), "the fenced block is not also answer text")
   assert.match(got.chatRequest.body, /tool protocol/, "the model is told how to call")
   assert.match(got.chatRequest.body, /read_file/)
+})
+
+test("a truncated call is retried before any tools reach the client", async () => {
+  const truncated = '```tool_call\n{"name":"read_file","arguments":{"path":"unfinished'
+  const complete = '```tool_call\n{"name":"read_file","arguments":{"path":"docs/```notes.md"}}\n```'
+  const got = await runOne({ answer: [truncated, complete] }, "tools")
+  const chunks = got.text.split("\n").filter((line) => line.startsWith("data: {"))
+    .map((line) => JSON.parse(line.slice(6)).choices[0])
+  const calls = chunks.flatMap((choice) => choice.delta?.tool_calls ?? [])
+  assert.deepEqual(calls.map((call) => JSON.parse(call.function.arguments)), [{ path: "docs/```notes.md" }])
+  assert.equal(chunks.at(-1).finish_reason, "tool_calls")
+  assert.doesNotMatch(got.text, /unfinished|```tool_call/)
+
+  const failed = await runOne({ answer: truncated }, "tools")
+  assert.match(failed.error, /complete tool call after retrying/)
+  assert.equal(failed.text, "")
+})
+
+test("a long tool call is emitted once the growing run is complete", async () => {
+  const path = `${"folder/".repeat(1000)}note.md`
+  const answer = `\`\`\`tool_call\n${JSON.stringify({ name: "read_file", arguments: { path } })}\n\`\`\``
+  const got = await runOne({ answer, grows: true }, "tools")
+  const choices = got.text.split("\n").filter((line) => line.startsWith("data: {"))
+    .map((line) => JSON.parse(line.slice(6)).choices[0])
+  const calls = choices.flatMap((choice) => choice.delta?.tool_calls ?? [])
+  assert.deepEqual(calls.map((call) => JSON.parse(call.function.arguments)), [{ path }])
+  assert.equal(said(got.text), "")
+  assert.equal(choices.at(-1).finish_reason, "tool_calls")
 })
 
 test("the chat request carries the multipart fields", async () => {

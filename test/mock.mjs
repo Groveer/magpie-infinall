@@ -61,9 +61,8 @@ export async function startMock({
   // remembers its own rotation can renew again, and one that reads magpie's
   // stale copy cannot)
   let current = REFRESH
-  // how many times each run's record has been read: with grows on, a run
-  // answers a little more on every look, the way the real one does
-  const looks = new Map()
+  const answers = [].concat(answer)
+  const runs = new Map()
 
   const rotate = () => {
     if (!rotated) return null
@@ -173,7 +172,7 @@ export async function startMock({
           return
         }
         const runId = `run-${randomUUID()}`
-        looks.set(runId, 0)
+        runs.set(runId, { answer: answers.length > 1 ? answers.shift() : answers[0], looks: 0 })
         res.writeHead(200, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ data: { run_id: runId } }))
         return
@@ -188,12 +187,12 @@ export async function startMock({
           return
         }
         const id = runOne[1]
-        const look = (looks.get(id) ?? 0) + 1
-        looks.set(id, look)
+        const run = runs.get(id)
+        run.looks += 1
         // without grows the run is already finished on the first look;
         // with it, three looks are enough to write the whole answer
-        const part = grows ? Math.min(look, GROW_LOOKS) : GROW_LOOKS
-        const written = answer.slice(0, Math.ceil((answer.length * part) / GROW_LOOKS))
+        const part = grows ? Math.min(run.looks, GROW_LOOKS) : GROW_LOOKS
+        const written = run.answer.slice(0, Math.ceil((run.answer.length * part) / GROW_LOOKS))
         const done = part >= GROW_LOOKS
         res.writeHead(200, { "Content-Type": "application/json" })
         res.end(

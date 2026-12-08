@@ -61,9 +61,9 @@ test("splitMessages renders assistant tool_calls and tool results", () => {
     { role: "user", content: "hi" },
     { role: "assistant", content: "", tool_calls: [{ id: "c1", function: { name: "get", arguments: '{"a":1}' } }] },
     { role: "tool", name: "get", content: "42" },
-  ])
+  ], "relay instructions")
   assert.match(history[1].content, /\[Tool call: get with arguments/)
-  assert.match(message, /\[Tool result from get\]: 42/)
+  assert.equal(message, "[Tool result from get]: 42\n\nrelay instructions")
 })
 
 test("parseToolCalls pulls tool_call blocks out of an answer", () => {

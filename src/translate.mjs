@@ -13,11 +13,8 @@
 // the infinall-bridge uses). The preamble is folded into the message and
 // stripped from the answer.
 //
-// The answer is streamed to magpie as it arrives: text goes out with the
-// run's own events, holding back only a ```tool_call fence, which is not
-// text but a call and is delivered as one when it closes. An answer that
-// is a long document would otherwise appear all at once, a minute later,
-// and read as no answer at all.
+// Plain chat text streams as it arrives. With tools enabled, hold the
+// reply until all its calls are complete so a retry cannot repeat a call.
 //
 // The system message and the tool preamble are folded into the message
 // that is sent, never into the history: OpenAI resends the system prompt
@@ -78,18 +75,11 @@ export function splitMessages(messages = [], toolPreamble = "") {
     }
   }
 
-  const prefix = [system, toolPreamble].filter(Boolean).join("\n\n")
   const last = turns[turns.length - 1]
-  let message = ""
-  if (last && last.role === "user") {
-    message = prefix ? `${prefix}\n\n${last.content}` : last.content
-  } else if (last) {
-    // no user turn at the end (a chat that ends on an assistant): the
-    // upstream wants a user message, so send the system as one
-    message = prefix || "Continue."
-  } else {
-    message = prefix || "Hello."
-  }
+  // End the active turn with the relay format so it is easy for the model
+  // to distinguish from the client's usual tool syntax.
+  const message = [system, last?.role === "user" ? last.content : "", toolPreamble]
+    .filter(Boolean).join("\n\n") || (last ? "Continue." : "Hello.")
   const history = last ? turns.slice(0, -1) : turns
   const titleSource = (history.find((h) => h.role === "user")?.content ?? message ?? "").replace(/\s+/g, " ").trim()
   return {
@@ -121,67 +111,51 @@ export function buildToolPreamble(tools = [], toolChoice) {
       ? ` This request requires it: call ${typeof toolChoice === "object" ? toolChoice.function?.name ?? "a tool" : String(toolChoice)} now, before any other text.`
       : ""
   return [
-    "[tool protocol] You are running inside a client that executes tools FOR you. Your own code cannot touch the machine, but the client can, and it will: when you emit a tool call block the client runs that tool and sends the result back as the next message.",
+    "[tool protocol] This chat is a text relay to the coding client. The client runs the tools listed below. To use one, send its call as ordinary reply text in a tool_call block. Do not use the chat platform's native tool interface for these tools.",
     "",
     "Tools available to you:",
     defs,
     "",
     "To call one, end your reply with a fenced block in exactly this shape:",
     "```tool_call",
-    '{"name":"<tool_name>","arguments":{<arguments>}}',
+    '{"name":"<tool_name>","arguments":{}}',
     "```",
     "",
     "Rules:",
-    "- Emitting that block IS calling the tool. Never reply that you cannot read files, run commands, browse, or reach the user's machine, and never ask the user to do it by hand: you can, through the client.",
-    "- Any prose you want goes before the block; the block is the last thing in the reply.",
-    "- One JSON object per block, with the exact tool name and every required argument. Several blocks are allowed.",
-    "- After a tool result arrives, keep going: call another tool or give the final answer." + forced,
+    "- Use the exact tool name and put all required values in the arguments object. Encode newlines inside JSON strings as \\n.",
+    "- Start and end each fence on its own line. Several blocks are allowed.",
+    "- For large files, keep each call small. Use shorter content or build the file in several tool turns when the available tools support it.",
+    "- After sending a call, wait for the client's tool result before saying whether it succeeded. Do not invent a tool result." + forced,
+    "[/tool protocol]",
   ].join("\n")
 }
 
-// parseToolCalls splits tool_call blocks out of a model's answer, returning
-// the clean text and the calls it made. It supports several blocks and, as
-// a fallback, an answer that is itself one JSON object.
+// Match closing fences on their own line so literal backticks in a JSON
+// string (for example a Markdown file's content) cannot terminate a call.
 export function parseToolCalls(text = "", toolNames = []) {
-  const source = String(text ?? "")
-  const names = new Set(toolNames)
+  if (!toolNames.length) return { text: text.trim(), calls: [], invalid: false }
   const calls = []
-  let clean = source
-  for (const m of source.matchAll(/```tool_call\n?([\s\S]*?)```/g)) {
-    const raw = m[1].trim()
-    clean = clean.slice(0, m.index) + clean.slice(m.index + m[0].length)
-    if (!raw) continue
+  let invalid = false
+  const parse = (raw) => {
     try {
-      const parsed = JSON.parse(raw)
-      const name = String(parsed?.name ?? "")
-      const args = parsed?.arguments ?? {}
-      if (name && (names.size === 0 || names.has(name))) {
-        calls.push({ name, arguments: typeof args === "string" ? args : JSON.stringify(args) })
-      } else {
-        clean += `\n${raw}`
-      }
+      const { name, arguments: args = {} } = JSON.parse(raw)
+      if (!toolNames.includes(name)) return false
+      const values = typeof args === "string" ? JSON.parse(args) : args
+      if (!values || typeof values !== "object" || Array.isArray(values)) return false
+      calls.push({ name, arguments: JSON.stringify(values) })
+      return true
     } catch {
-      // not JSON: keep it as text
-      clean += `\n${raw}`
+      return false
     }
   }
-  if (!calls.length) {
-    const trimmed = source.trim()
-    if (trimmed.startsWith("{")) {
-      try {
-        const parsed = JSON.parse(trimmed)
-        const name = String(parsed?.name ?? "")
-        if (name && (names.size === 0 || names.has(name))) {
-          const args = parsed?.arguments ?? {}
-          calls.push({ name, arguments: typeof args === "string" ? args : JSON.stringify(args) })
-          clean = ""
-        }
-      } catch {
-        // not one
-      }
-    }
+  const clean = text.replace(/^[\t ]*```tool_call[\t ]*\r?\n([\s\S]*?)(^[\t ]*```[\t ]*\r?$|(?![\s\S]))/gm, (_, raw, close) => {
+    if (!close || !parse(raw)) invalid = true
+    return ""
+  }).trim()
+  if (clean === text.trim() && clean.startsWith("{") && parse(clean)) {
+    return { text: "", calls, invalid }
   }
-  return { text: clean.trim(), calls }
+  return { text: clean, calls, invalid }
 }
 
 // openaiToolCalls renders parsed calls in OpenAI's tool_calls shape, with
@@ -268,7 +242,6 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
   const id = `chatcmpl-${randomUUID().replace(/-/g, "").slice(0, 24)}`
   let routed = ""
   let status = ""
-  let text = ""
 
   const model = () => routed || modelId || json.model || "infinall"
   const chunkLine = (delta, finish = "") =>
@@ -291,6 +264,9 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
     start(c) {
       controller = c
     },
+    cancel() {
+      closed = true
+    },
   })
   const write = (delta, finish = "") => {
     if (!controller || closed) return
@@ -310,218 +286,73 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
   // the client's first chunk says who is answering, before anything else
   write({ role: "assistant", content: "" })
 
-  // A ```tool_call fence is not text: it is the call itself, so it is held
-  // back while it arrives and delivered as a tool_call delta once it
-  // closes. Only that marker is special — any other fence (html, svg,
-  // bash) streams through as text, which matters for an answer that is
-  // mostly one, and for one that is a long document.
-  const MARKER = "```tool_call"
-  let pending = ""
-  let inFence = false
-  let fenceText = ""
-  let callIndex = 0
-
-  const sendCalls = (calls) => {
-    for (const call of openaiToolCalls(calls)) {
-      write({
-        tool_calls: [
-          {
-            index: callIndex,
-            id: call.id,
-            type: "function",
-            function: call.function,
-          },
-        ],
-      })
-      callIndex += 1
-    }
-  }
-  // the upstream says a few characters at a time: they are gathered into
-  // a chunk worth sending rather than one event per two characters
-  const FLUSH_AT = 60
-  let outBuf = ""
-  const flushText = () => {
-    if (!outBuf) return
-    write({ content: outBuf })
-    outBuf = ""
-  }
-  const emitText = (said) => {
-    if (!said) return
-    outBuf += said
-    if (outBuf.length >= FLUSH_AT) flushText()
-  }
-
-  // drain lets out of the tail whatever is settled, holding back only what
-  // could still turn out to be the fence marker — and, inside a fence,
-  // everything until it closes.
-  const drain = (last = false) => {
-    for (;;) {
-      if (inFence) {
-        const at = pending.indexOf("```")
-        if (at < 0) {
-          fenceText += pending
-          pending = ""
-          return
-        }
-        fenceText += pending.slice(0, at)
-        pending = pending.slice(at + 3)
-        inFence = false
-        const source = `${MARKER}\n${fenceText}\n\`\`\``
-        const parsed = parseToolCalls(source, toolNames)
-        if (parsed.calls.length) sendCalls(parsed.calls)
-        else emitText(source)
-        fenceText = ""
-        continue
-      }
-      const at = pending.indexOf("```")
-      if (at < 0) {
-        let cut = pending.length
-        if (!last) {
-          // a tail that is a prefix of the marker may still become one
-          for (let k = Math.min(pending.length, MARKER.length); k > 0; k -= 1) {
-            if (MARKER.startsWith(pending.slice(pending.length - k))) {
-              cut = pending.length - k
-              break
-            }
-          }
-        }
-        emitText(pending.slice(0, cut))
-        pending = pending.slice(cut)
-        return
-      }
-      emitText(pending.slice(0, at))
-      pending = pending.slice(at)
-      if (pending.length < MARKER.length) {
-        if (MARKER.startsWith(pending)) return
-        emitText(pending.slice(0, 3))
-        pending = pending.slice(3)
-        continue
-      }
-      if (pending.startsWith(MARKER)) {
-        inFence = true
-        pending = pending.slice(MARKER.length)
-        continue
-      }
-      emitText(pending.slice(0, 3))
-      pending = pending.slice(3)
-    }
-  }
-
   let said = false
   let firstSeen
   const seen = new Promise((resolve) => {
     firstSeen = resolve
   })
 
-  const task = runChat({
-    access,
-    message,
-    history,
-    model: modelId,
-    title,
-    timeZone: "",
-    signal,
-    fn: (event) => {
-      // the run's first word turns it into a stream: the client is handed
-      // a body at once instead of after the answer, which on a long reply
-      // is a minute later and reads as nothing at all
-      if (!said) {
-        said = true
-        firstSeen()
+  const run = (message, fn) => runChat({
+    access, message, history, model: modelId, title, signal,
+    fn,
+  })
+  const task = run(message, (event) => {
+    if (!said) {
+      said = true
+      firstSeen()
+    }
+    if (event.type === "model") routed = event.model
+    if (event.type === "text" && wantStream && !toolNames.length) write({ content: event.text })
+  }).then(async (reply) => {
+    let parsed = parseToolCalls(reply.text, toolNames)
+    if (parsed.invalid) {
+      reply = await run(`${message}\n\nThe previous tool call was incomplete or invalid and none of its calls ran. Retry the task with a shorter tool call and complete both the JSON and the closing fence. For large content, use multiple smaller tool turns when supported.`)
+      parsed = parseToolCalls(reply.text, toolNames)
+      if (parsed.invalid || !parsed.calls.length) {
+        throw new Error("Infinall did not return a complete tool call after retrying. Try breaking the requested action into smaller steps.")
       }
-      if (event.type === "text") {
-        text += event.text
-        if (wantStream) {
-          pending += event.text
-          drain()
-        }
-      } else if (event.type === "model") {
-        routed = event.model
-      } else if (event.type === "run_end") {
-        status = event.status
-      }
-    },
+    }
+    routed = reply.model || routed
+    status = reply.status
+    if (!parsed.calls.length && !parsed.text) throw emptyAnswer()
+    return parsed
   })
 
-  // a run that ended before it said anything: finish here, where a failure
-  // is still a status the caller can act on rather than a broken stream
-  const early = await Promise.race([
-    seen.then(() => "first"),
-    task.then(
-      () => "end",
-      () => "end",
-    ),
-  ])
-
-  if (early === "end") {
-    await task // a failure here belongs to the caller, not to the stream
-    const parsed = parseToolCalls(text, toolNames)
-    if (!parsed.calls.length && !parsed.text.trim()) throw emptyAnswer()
-
-    if (!wantStream) {
-      return new Response(
-        JSON.stringify({
-          id,
-          object: "chat.completion",
-          created: Math.floor(Date.now() / 1000),
-          model: model(),
-          provider: PROVIDER,
-          choices: [
-            {
-              index: 0,
-              message: {
-                role: "assistant",
-                content: parsed.text,
-                ...(parsed.calls.length ? { tool_calls: openaiToolCalls(parsed.calls) } : {}),
-              },
-              finish_reason: parsed.calls.length ? "tool_calls" : "stop",
-            },
-          ],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      )
-    }
-
-    const lines = [chunkLine({ role: "assistant", content: "" })]
-    for (const part of parsed.text.match(/[\s\S]{1,512}/g) ?? []) {
-      lines.push(chunkLine({ content: part }))
-    }
-    openaiToolCalls(parsed.calls).forEach((call, i) => {
-      lines.push(
-        chunkLine({
-          tool_calls: [{ index: i, id: call.id, type: "function", function: call.function }],
-        }),
-      )
-    })
-    lines.push(chunkLine({}, parsed.calls.length ? "tool_calls" : "stop"))
-    lines.push("data: [DONE]\n\n")
-    return new Response(lines.join(""), {
-      status: 200,
-      headers: {
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache",
-        Connection: "keep-alive",
-      },
-    })
+  if (!wantStream) {
+    const parsed = await task
+    const calls = openaiToolCalls(parsed.calls)
+    return new Response(
+      JSON.stringify({
+        id,
+        object: "chat.completion",
+        created: Math.floor(Date.now() / 1000),
+        model: model(),
+        provider: PROVIDER,
+        choices: [{
+          index: 0,
+          message: {
+            role: "assistant",
+            content: parsed.text,
+            ...(calls.length ? { tool_calls: calls } : {}),
+          },
+          finish_reason: calls.length ? "tool_calls" : "stop",
+        }],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )
   }
+
+  // Preserve an HTTP error if the upstream fails before its first event.
+  await Promise.race([seen, task])
 
   // the answer is on its way: finish the stream as the run ends
   task.then(
-    () => {
-      drain(true)
-      flushText()
-      // whatever the run calls that no fence delivered already (a bare
-      // JSON answer, or a fence the stream closed on) belongs here
-      const parsed = parseToolCalls(text, toolNames)
-      // a reply with nothing in it is not an answer; the stream cannot be
-      // given a status any more, so it is broken rather than completed
-      // empty, which every layer above reads as a failed turn
-      if (!parsed.calls.length && !parsed.text.trim()) {
-        failOut(emptyAnswer())
-        return
-      }
-      if (parsed.calls.length > callIndex) sendCalls(parsed.calls.slice(callIndex))
-      write({}, callIndex ? "tool_calls" : "stop")
+    (parsed) => {
+      if (toolNames.length && parsed.text) write({ content: parsed.text })
+      openaiToolCalls(parsed.calls).forEach((call, index) => {
+        write({ tool_calls: [{ ...call, index }] })
+      })
+      write({}, parsed.calls.length ? "tool_calls" : "stop")
       endOut()
     },
     (err) => failOut(err),

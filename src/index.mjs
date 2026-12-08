@@ -80,9 +80,7 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
   }
   const includeImage = () => option("include-image-models", options["include-image-models"] ?? true)
 
-  // The loader is run once per sign-in and holds the account's session, so
-  // a renewal magpie's auth.refresh asked for and the account's own fetch
-  // ask for share the one in memory.
+  // Keep the account's loader session across requests.
   const sessions = new WeakMap()
 
   const sessionFor = (getAuth, extra = {}) => {
@@ -160,12 +158,9 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
         },
       ],
 
-      // magpie renews the sign-in before the access is due: the refresh
-      // call, the account's fetch and any 401 the upstream turns away all
-      // share the session the loader holds.
-      refresh: async (getAuth, provider, { signal } = {}) => {
-        const session = sessionFor(getAuth, { signal })
-        const got = await session.renew()
+      // Unlike loader, magpie passes the stored auth snapshot to refresh.
+      refresh: async (auth, provider, { signal } = {}) => {
+        const got = await makeSession(() => auth, { signal }).renew()
         if (!got) return undefined
         return {
           refresh: got.refresh,

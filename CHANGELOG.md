@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.8]
+
+### Fixed
+
+- Wait for complete tool calls before sending them to the client. Retry a truncated
+  or malformed call once, and report an error if the retry also fails.
+- Use the stored auth object Magpie supplies to the refresh hook so it can save
+  renewed Infinall credentials.
+
 ## [0.2.7]
 
 ### Fixed
