@@ -78,18 +78,11 @@ export function splitMessages(messages = [], toolPreamble = "") {
     }
   }
 
-  const prefix = [system, toolPreamble].filter(Boolean).join("\n\n")
   const last = turns[turns.length - 1]
-  let message = ""
-  if (last && last.role === "user") {
-    message = prefix ? `${prefix}\n\n${last.content}` : last.content
-  } else if (last) {
-    // no user turn at the end (a chat that ends on an assistant): the
-    // upstream wants a user message, so send the system as one
-    message = prefix || "Continue."
-  } else {
-    message = prefix || "Hello."
-  }
+  // End the active turn with the relay format so it is easy for the model
+  // to distinguish from the client's usual tool syntax.
+  const message = [system, last?.role === "user" ? last.content : "", toolPreamble]
+    .filter(Boolean).join("\n\n") || (last ? "Continue." : "Hello.")
   const history = last ? turns.slice(0, -1) : turns
   const titleSource = (history.find((h) => h.role === "user")?.content ?? message ?? "").replace(/\s+/g, " ").trim()
   return {
@@ -121,21 +114,21 @@ export function buildToolPreamble(tools = [], toolChoice) {
       ? ` This request requires it: call ${typeof toolChoice === "object" ? toolChoice.function?.name ?? "a tool" : String(toolChoice)} now, before any other text.`
       : ""
   return [
-    "[tool protocol] You are running inside a client that executes tools FOR you. Your own code cannot touch the machine, but the client can, and it will: when you emit a tool call block the client runs that tool and sends the result back as the next message.",
+    "[tool protocol] This chat is a text relay to the coding client. The client runs the tools listed below. To use one, send its call as ordinary reply text in a tool_call block. Do not use the chat platform's native tool interface for these tools.",
     "",
     "Tools available to you:",
     defs,
     "",
     "To call one, end your reply with a fenced block in exactly this shape:",
     "```tool_call",
-    '{"name":"<tool_name>","arguments":{<arguments>}}',
+    '{"name":"<tool_name>","arguments":{}}',
     "```",
     "",
     "Rules:",
-    "- Emitting that block IS calling the tool. Never reply that you cannot read files, run commands, browse, or reach the user's machine, and never ask the user to do it by hand: you can, through the client.",
-    "- Any prose you want goes before the block; the block is the last thing in the reply.",
-    "- One JSON object per block, with the exact tool name and every required argument. Several blocks are allowed.",
-    "- After a tool result arrives, keep going: call another tool or give the final answer." + forced,
+    "- Use the exact tool name and put all required values in the arguments object. Encode newlines inside JSON strings as \\n.",
+    "- Start and end each fence on its own line. Several blocks are allowed.",
+    "- After sending a call, wait for the client's tool result before saying whether it succeeded. Do not invent a tool result." + forced,
+    "[/tool protocol]",
   ].join("\n")
 }
 

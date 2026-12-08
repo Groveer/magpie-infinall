@@ -98,13 +98,10 @@ test("a rotated refresh_token is kept on renewal", async () => {
   assert.ok(got.expires > Date.now())
 })
 
-test("a session that rotated keeps renewing with the rotated cookie", async () => {
-  // magpie never re-saves the rotated value in the retry path, so the
-  // session (one per getAuth) must remember it: two renewals on the SAME
-  // getAuth both succeed even though the mock takes only the rotated value
-  // on the second call.
+test("renewing again with a stale auth snapshot keeps the rotated cookie", async () => {
   const got = await runOne({ rotated: true }, "refresh-twice")
-  assert.equal(got.renewed, true, "second renewal went through with the rotated cookie")
+  assert.equal(got.renewed, true)
+  assert.match(got.refresh, /^rotated-/)
 })
 
 test("a 5xx on the model list is asked about once more", async () => {
