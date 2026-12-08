@@ -33,6 +33,19 @@ try {
       out.models = await plugin.provider.models({ id: "infinall" }, { auth })
     }
     process.stdout.write(JSON.stringify(out) + "\n")
+  } else if (which === "authorize-only") {
+    // the sign-in alone, then the mock's request log: the pasted cookie is
+    // spent by the refresh call, so the login must not depend on any other
+    // read (a slow catalog would fail the login with the cookie already gone).
+    const res = await plugin.auth.methods[0].authorize({ refreshToken: refresh }, {})
+    const log = await (await fetch(`${process.env.INFINALL_BASE}/__log`)).json()
+    process.stdout.write(
+      JSON.stringify({
+        authorize: res.type,
+        ...(res.type === "failed" ? { authorizeError: res.error } : { refresh: res.refresh, access: res.access }),
+        paths: (log.requests ?? []).map((r) => r.path),
+      }) + "\n",
+    )
   } else if (which === "refresh") {
     const auth = { type: "oauth", refresh, access: "", expires: 0 }
     const got = await plugin.auth.refresh(() => auth, { id: "infinall" })

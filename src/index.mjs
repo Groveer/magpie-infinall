@@ -113,14 +113,13 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
             } catch (err) {
               return { type: "failed", error: err.message }
             }
-            try {
-              const catalog = await fetchCatalog({ access, which: "chat", signal })
-              if (!catalog.models.length) {
-                return { type: "failed", error: "refresh_token 有效，但账户没有列出任何模型" }
-              }
-            } catch (err) {
-              return { type: "failed", error: err.message }
-            }
+            // The refresh call IS the sign-in: it spent the pasted cookie
+            // and handed back a live access plus the rotated value. The
+            // catalog is a separate read and must not decide this — a slow
+            // or throttled /chat/api/models would fail the login after the
+            // cookie was already spent, so the user pasting the same value
+            // again gets "expired", which is really a sign-in that stuck.
+            // magpie lists the models through the models hook right after.
             return {
               type: "success",
               refresh,

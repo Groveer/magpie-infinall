@@ -54,6 +54,19 @@ test("the plugin loads, signs in and lists models", async () => {
   assert.equal(got.models["claude-opus-5-5"].api.npm, "@ai-sdk/openai-compatible")
 })
 
+test("signing in spends the cookie on the refresh call alone", async () => {
+  // The pasted cookie is single-use: the refresh call that signs in spends
+  // it and hands back the rotated value. Any other read in the login path
+  // could fail after that, and the user re-pasting the same (now dead)
+  // value would be told it expired. So authorize must make exactly one
+  // upstream read — the refresh — and leave the catalog to the models hook.
+  const got = await runOne({}, "authorize-only")
+  assert.equal(got.authorize, "success", got.authorizeError)
+  assert.ok(got.refresh, "the rotated cookie is handed back for magpie to save")
+  assert.ok(got.paths.includes("/api/v1/auth/refresh"), got.paths.join(", "))
+  assert.ok(!got.paths.includes("/api/v1/chat/api/models"), `login read the catalog: ${got.paths.join(", ")}`)
+})
+
 test("a bad refresh_token fails to authorize", async () => {
   const got = await runOne({ refresh: "not-the-right-token" }, "load")
   assert.equal(got.authorize, "failed")

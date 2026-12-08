@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4]
+
+### Fixed
+
+- **Signing in no longer spends the pasted cookie for nothing.** The login
+  path used to refresh (which spends the single-use cookie and returns the
+  rotated value) and then read the model catalog to check the sign-in. A
+  slow or throttled catalog failed the login *after* the cookie was already
+  spent, so the user re-pasting the same value was told it had expired —
+  which is really a sign-in that stuck. The refresh call is now the whole
+  sign-in; magpie lists the models through the models hook right after.
+- A gateway block page (Cloudflare's HTML `403 The request could not be
+  satisfied`) is no longer read as "refresh_token 无效或已过期", which
+  signed the account out for a network problem. It now reads as a gateway
+  block and keeps the sign-in; a JSON 403 still means the token was turned
+  away. Requests also carry `Origin`/`Referer` as the SPA's browser does.
+
 ## [0.1.3]
 
 ### Fixed
