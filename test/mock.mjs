@@ -67,6 +67,7 @@ export async function startMock({
   // remembers its own rotation can renew again, and one that reads magpie's
   // stale copy cannot)
   let current = REFRESH
+  let answers = [].concat(answer)
 
   const rotate = () => {
     if (!rotated) return null
@@ -192,7 +193,7 @@ export async function startMock({
         // the real upstream replays a finished run on the same stream: with
         // replay on, the mock does too, so a reader that stops at the run's
         // end shows up as not doubling the answer
-        const run = chatEvents(answer, { routed: "claude-opus-5-5" })
+        const run = chatEvents(answers.length > 1 ? answers.shift() : answers[0], { routed: "claude-opus-5-5" })
         res.end(replay ? run + run : run)
         return
       }

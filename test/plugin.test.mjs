@@ -153,6 +153,23 @@ test("a fenced tool call comes back as an OpenAI tool_call", async () => {
   assert.match(got.chatRequest.body, /read_file/)
 })
 
+test("a truncated call is retried before any tools reach the client", async () => {
+  const truncated = '```tool_call\n{"name":"read_file","arguments":{"path":"unfinished'
+  const complete = '```tool_call\n{"name":"read_file","arguments":{"path":"docs/```notes.md"}}\n```'
+  const got = await runOne({ answer: [truncated, complete] }, "tools")
+  const chunks = got.text.split("\n").filter((line) => line.startsWith("data: {"))
+    .map((line) => JSON.parse(line.slice(6)).choices[0])
+  const calls = chunks.flatMap((choice) => choice.delta?.tool_calls ?? [])
+  assert.deepEqual(calls.map((call) => JSON.parse(call.function.arguments)), [{ path: "docs/```notes.md" }])
+  assert.equal(chunks.at(-1).finish_reason, "tool_calls")
+  assert.doesNotMatch(got.text, /unfinished|```tool_call/)
+
+  const failed = await runOne({ answer: truncated }, "tools")
+  assert.equal(failed.status, 502)
+  assert.match(failed.text, /complete tool call after retrying/)
+  assert.doesNotMatch(failed.text, /unfinished|```tool_call/)
+})
+
 test("the chat request carries the multipart fields", async () => {
   const got = await runOne({}, "multipart")
   assert.ok(got.chatRequest, "the chat POST was made")

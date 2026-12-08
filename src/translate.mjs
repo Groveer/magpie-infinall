@@ -127,54 +127,38 @@ export function buildToolPreamble(tools = [], toolChoice) {
     "Rules:",
     "- Use the exact tool name and put all required values in the arguments object. Encode newlines inside JSON strings as \\n.",
     "- Start and end each fence on its own line. Several blocks are allowed.",
+    "- For large files, keep each call small. Use shorter content or build the file in several tool turns when the available tools support it.",
     "- After sending a call, wait for the client's tool result before saying whether it succeeded. Do not invent a tool result." + forced,
     "[/tool protocol]",
   ].join("\n")
 }
 
-// parseToolCalls splits tool_call blocks out of a model's answer, returning
-// the clean text and the calls it made. It supports several blocks and, as
-// a fallback, an answer that is itself one JSON object.
+// Match closing fences on their own line so literal backticks in a JSON
+// string (for example a Markdown file's content) cannot terminate a call.
 export function parseToolCalls(text = "", toolNames = []) {
-  const source = String(text ?? "")
-  const names = new Set(toolNames)
+  if (!toolNames.length) return { text: text.trim(), calls: [], invalid: false }
   const calls = []
-  let clean = source
-  for (const m of source.matchAll(/```tool_call\n?([\s\S]*?)```/g)) {
-    const raw = m[1].trim()
-    clean = clean.slice(0, m.index) + clean.slice(m.index + m[0].length)
-    if (!raw) continue
+  let invalid = false
+  const parse = (raw) => {
     try {
-      const parsed = JSON.parse(raw)
-      const name = String(parsed?.name ?? "")
-      const args = parsed?.arguments ?? {}
-      if (name && (names.size === 0 || names.has(name))) {
-        calls.push({ name, arguments: typeof args === "string" ? args : JSON.stringify(args) })
-      } else {
-        clean += `\n${raw}`
-      }
+      const { name, arguments: args = {} } = JSON.parse(raw)
+      if (!toolNames.includes(name)) return false
+      const values = typeof args === "string" ? JSON.parse(args) : args
+      if (!values || typeof values !== "object" || Array.isArray(values)) return false
+      calls.push({ name, arguments: JSON.stringify(values) })
+      return true
     } catch {
-      // not JSON: keep it as text
-      clean += `\n${raw}`
+      return false
     }
   }
-  if (!calls.length) {
-    const trimmed = source.trim()
-    if (trimmed.startsWith("{")) {
-      try {
-        const parsed = JSON.parse(trimmed)
-        const name = String(parsed?.name ?? "")
-        if (name && (names.size === 0 || names.has(name))) {
-          const args = parsed?.arguments ?? {}
-          calls.push({ name, arguments: typeof args === "string" ? args : JSON.stringify(args) })
-          clean = ""
-        }
-      } catch {
-        // not one
-      }
-    }
+  const clean = text.replace(/^[\t ]*```tool_call[\t ]*\r?\n([\s\S]*?)(^[\t ]*```[\t ]*\r?$|(?![\s\S]))/gm, (_, raw, close) => {
+    if (!close || !parse(raw)) invalid = true
+    return ""
+  }).trim()
+  if (clean === text.trim() && clean.startsWith("{") && parse(clean)) {
+    return { text: "", calls, invalid }
   }
-  return { text: clean.trim(), calls }
+  return { text: clean, calls, invalid }
 }
 
 // openaiToolCalls renders parsed calls in OpenAI's tool_calls shape, with
@@ -260,29 +244,20 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
 
   const id = `chatcmpl-${randomUUID().replace(/-/g, "").slice(0, 24)}`
   const created = Math.floor(Date.now() / 1000)
-  const encoder = new TextEncoder()
 
-  let text = ""
-  let routed = ""
-  let status = ""
-
-  await runChat({
-    access,
-    message,
-    history,
-    model: modelId,
-    title,
-    timeZone: "",
-    signal,
-    fn: (event) => {
-      if (event.type === "text") text += event.text
-      else if (event.type === "model") routed = event.model
-      else if (event.type === "run_end") status = event.status
-    },
-  })
-
-  const model = routed || modelId || json.model || "infinall"
-  const parsed = parseToolCalls(text, toolNames)
+  const run = (message) => runChat({ access, message, history, model: modelId, title, signal })
+  let reply = await run(message)
+  let parsed = parseToolCalls(reply.text, toolNames)
+  if (parsed.invalid) {
+    // Nothing from the first attempt has reached the client, so regenerating
+    // the turn cannot repeat any tool side effects.
+    reply = await run(`${message}\n\nThe previous tool call was incomplete or invalid and none of its calls ran. Retry the requested action with a shorter tool call and complete both the JSON and the closing fence. If the task needs large content, use several smaller tool turns when supported.`)
+    parsed = parseToolCalls(reply.text, toolNames)
+    if (parsed.invalid || !parsed.calls.length) {
+      throw new Error("Infinall did not return a complete tool call after retrying. Try breaking the requested action into smaller steps.")
+    }
+  }
+  const model = reply.model || modelId || json.model || "infinall"
   const calls = parsed.calls
   const finish = calls.length ? "tool_calls" : "stop"
 
