@@ -82,34 +82,6 @@ export async function onceAgain(attempt, { tries = 2, wait = 400 } = {}) {
   return answer
 }
 
-// readStream reads a streaming response body all the way through, handing
-// each text chunk to fn. A streaming chat's body is the answer, so it is
-// not bounded the way a catalog's is. fn returns "done" to end the read
-// early: a stream can keep talking after the run it carries has finished.
-export async function readStream(res, fn, { limit = 16 * 1024 * 1024 } = {}) {
-  const reader = res.body?.getReader?.()
-  if (!reader) return ""
-  const decoder = new TextDecoder()
-  let text = ""
-  try {
-    while (text.length < limit) {
-      const { done, value } = await reader.read()
-      if (done) break
-      const chunk = decoder.decode(value, { stream: true })
-      text += chunk
-      if (fn && fn(chunk, text) === "done") break
-    }
-    text += decoder.decode()
-  } finally {
-    try {
-      await reader.cancel()
-    } catch {
-      // already done
-    }
-  }
-  return text
-}
-
 // jsonOf reads a body as JSON, undefined when it isn't one.
 export function jsonOf(text) {
   const body = String(text ?? "").trim()

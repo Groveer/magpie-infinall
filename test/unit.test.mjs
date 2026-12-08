@@ -13,7 +13,6 @@ import {
 } from "../src/translate.mjs"
 import { buildModels, entryOf, normalizeModel } from "../src/models.mjs"
 import { jwtExp, makeSession, newRefresh } from "../src/session.mjs"
-import { sseEvents } from "../src/chat.mjs"
 import { loginError, normalizeEmail, normalizePassword } from "../src/login.mjs"
 import { errorOf, onceAgain } from "../src/http.mjs"
 
@@ -65,31 +64,6 @@ test("splitMessages renders assistant tool_calls and tool results", () => {
   ])
   assert.match(history[1].content, /\[Tool call: get with arguments/)
   assert.match(message, /\[Tool result from get\]: 42/)
-})
-
-test("sseEvents ends on [DONE], and flushes a [DONE] the stream ends on", () => {
-  const seen = []
-  const h = sseEvents((p) => seen.push(p))
-  h(`data: "hi"\n\ndata: [DONE]\n\n`)
-  assert.deepEqual(seen, ['"hi"'])
-
-  // a stream that ends right after the [DONE] line, no blank line after
-  const seen2 = []
-  const h2 = sseEvents((p) => seen2.push(p))
-  h2(`data: "a"\n\ndata: [DONE]\n`)
-  assert.deepEqual(seen2, ['"a"'])
-  assert.equal(h2.end(), "done")
-})
-
-test("sseEvents drops what arrives after the run's end", () => {
-  // the upstream replays a finished run on the same stream: everything
-  // after the event stop names has to be ignored, not appended
-  const seen = []
-  let status = ""
-  const h = sseEvents((p) => { seen.push(p); if (p.includes("run_end")) status = "ok" }, { stop: () => !!status })
-  assert.equal(h('data: {"type":"text","text":"a"}\n\ndata: {"type":"run_end","status":"ok"}\n\ndata: {"type":"text","text":"a"}\n\n'), "done")
-  assert.equal(h('data: {"type":"text","text":"a"}\n\n'), "done", "later chunks are ignored")
-  assert.equal(seen.length, 2, "the replay never reaches the handler")
 })
 
 test("parseToolCalls pulls tool_call blocks out of an answer", () => {

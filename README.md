@@ -2,7 +2,7 @@
 
 An Infinall provider plugin for magpie: bring your Infinall (app.infinall.ai) models into magpie with an email and a password.
 
-The plugin signs in to Infinall itself (`POST /api/v1/auth/login`) and keeps the `refresh_token` cookie that comes back as its own durable credential: it turns it into a short-lived access JWT, keeps it renewed as magpie's own `auth.refresh` does, and speaks for the account through its own translation layer (OpenAI in, Infinall's multipart + SSE out).
+The plugin signs in to Infinall itself (`POST /api/v1/auth/login`) and keeps the `refresh_token` cookie that comes back as its own durable credential: it turns it into a short-lived access JWT, keeps it renewed as magpie's own `auth.refresh` does, and speaks for the account through its own translation layer (OpenAI in, Infinall's multipart run + polled run record out).
 
 It deliberately does **not** reuse the cookie your browser holds. A `refresh_token` is single-use and rotates on every refresh, so two holders of one cookie sign each other out — the plugin rotating the browser's value logs the browser out on the first request. Logging in on its own gives the plugin a session of its own and leaves yours alone.
 
@@ -39,6 +39,9 @@ Infinall's chat upstream has no native tool channel and no system role, so the t
 
 - folds the system message into the first user turn,
 - asks the model to write fenced ` ```tool_call ` blocks in its answer and parses them back into OpenAI `tool_calls` (the same shim the community's infinall-bridge uses). The preamble has to say outright that emitting a block *is* calling the tool — told less, the model answers that it has no tools;
+- reads the run through its record (`GET /chat/api/runs/<id>`), which grows as the model writes, and
+  hands on only what is new — the run's own event stream is not usable for a long answer (it drops
+  after about half a minute, and replays a finished run in full);
 - renders the answer as an OpenAI chat-completion stream, so magpie and the SDK see a normal provider.
 
 ## What magpie sees

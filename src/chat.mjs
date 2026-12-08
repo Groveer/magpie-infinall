@@ -1,15 +1,16 @@
-// The upstream chat: multipart form, then a server-sent-event stream.
+// The upstream chat: a multipart form, then the run's own record.
 //
 // POST /chat/api/chat with a multipart body (the message, the model, the
-// history) answers { data: { run_id } }; GET /chat/api/runs/<run_id>/events
-// then streams the answer as SSE. A chat has no OpenAI endpoint, no
-// tool channel (tools are ignored) and no system role (the platform
-// injects its own): the translation layer above this file copes with all
-// three, and this file only speaks the upstream's own shape.
+// history) answers { run_id }, and the answer is then read from
+// GET /chat/api/runs/<run_id>, whose content grows as the run writes. A
+// chat has no OpenAI endpoint, no tool channel (tools are ignored) and no
+// system role (the platform injects its own): the translation layer above
+// this file copes with all three, and this file only speaks the upstream's
+// own shape.
 
 import { randomUUID } from "node:crypto"
 import { BASE, CREDITS, modelsURL } from "./base.mjs"
-import { CHAT_TIMEOUT, browserHeaders, errorOf, jsonOf, onceAgain, reasonOf, readLimited, readStream, request, transient } from "./http.mjs"
+import { CHAT_TIMEOUT, errorOf, jsonOf, onceAgain, reasonOf, request } from "./http.mjs"
 
 // multipart builds a multipart/form-data body and its Content-Type. Every
 // field is sent as text, as the SPA sends them.
@@ -30,74 +31,21 @@ export function multipart(fields) {
   }
 }
 
-// sseEvents parses a server-sent-event stream into events, handing each
-// to fn as it is complete (a blank line). Only `data:` lines are read;
-// [DONE] ends the stream. It returns "done" once [DONE] was seen. A final
-// event with no trailing blank line is flushed when the stream ends, so a
-// [DONE] the upstream didn't newline still ends the run.
-export function sseEvents(fn, { stop } = {}) {
-  let buffer = ""
-  let data = []
-  let eventId = ""
-  let ended = false
-  const flush = () => {
-    if (!data.length) return ""
-    const payload = data.join("\n")
-    const id = eventId
-    data = []
-    eventId = ""
-    if (payload === "[DONE]") {
-      ended = true
-      return "done"
-    }
-    // the event's id is the cursor the upstream resumes from, so it is
-    // handed over with the payload
-    fn(payload, id)
-    // the run can end before the connection does: the upstream replays a
-    // finished run on the same stream, so once stop says so, drop the rest
-    if (stop?.(payload)) {
-      ended = true
-      return "done"
-    }
-    return ""
-  }
-  const handle = (chunk) => {
-    if (ended) return "done"
-    buffer += chunk
-    let at = 0
-    for (;;) {
-      const nl = buffer.indexOf("\n", at)
-      if (nl < 0) break
-      const line = buffer.slice(at, nl).replace(/\r$/, "")
-      at = nl + 1
-      if (!line) {
-        if (flush() === "done") return "done"
-        continue
-      }
-      const m = line.match(/^data:\s?(.*)$/)
-      if (m) data.push(m[1])
-      else {
-        const id = line.match(/^id:\s?(.*)$/)
-        if (id) eventId = id[1]
-      }
-    }
-    buffer = ended ? "" : buffer.slice(at)
-    return ended ? "done" : ""
-  }
-  // end closes whatever the last chunk left pending, in case the stream
-  // ended on a final data line with no blank line after it. It answers
-  // "done" when that pending event was [DONE].
-  handle.end = () => (handle("\n") === "done" ? "done" : flush())
-  return handle
-}
-
-// runChat asks one chat run and reads its stream. It calls fn for each
-// event the upstream sends, as:
-//   { type: "text", text }           a chunk of the answer
-//   { type: "model", model }         the model the run actually routed to
-//   { type: "run_end", status }      the run finished
-//   { type: "error", message }       the run failed
-// It resolves { status, text, model } when the stream ends.
+// runChat asks one chat run and follows it through the run's own record.
+//
+// The event stream is not how an answer is read: on a long reply the
+// connection drops after about half a minute — a context event, the model,
+// a ping, then close — while the run goes on writing, and a finished run is
+// replayed in full. The record grows steadily instead, so it is polled and
+// only the part not handed on yet is passed along.
+//
+// It calls fn as:
+//   { type: "text", text }          the part of the answer not yet handed on
+//   { type: "model", model }        the model the run routed to, once known
+//   { type: "run_end", status }     the run finished, with the record's status
+//   { type: "done" }                the reading is over
+// It resolves { status, text, model } when the run is done, and throws when
+// the run failed.
 export async function runChat({ access, message, history = [], model, title = "", timeZone = "", signal, fn } = {}) {
   const conversationId = `conversation-${randomUUID()}`
   const form = multipart({
@@ -134,131 +82,62 @@ export async function runChat({ access, message, history = [], model, title = ""
     throw err
   }
 
-  // the events cursor: an id already seen lets a dropped connection pick
-  // up where it stopped instead of replaying the whole run
-  const eventsURL = (after) =>
-    `${BASE}/chat/api/runs/${encodeURIComponent(runId)}/events?after=${encodeURIComponent(after)}`
-
-  let status = ""
-  let routedModel = ""
   let text = ""
-  let failure = ""
-  let lastId = ""
-  const onEvent = (payload, id) => {
-    if (id) lastId = id
-    const trimmed = payload.trim()
-    if (!trimmed) return
-    // a bare string payload is a chunk of the answer: JSON-quoted, so a
-    // quote inside the text arrives escaped and has to be read back
-    if (trimmed[0] === '"') {
-      const said = String(jsonOf(trimmed) ?? "")
-      if (said) {
-        text += said
-        fn?.({ type: "text", text: said })
-      }
-      return
-    }
-    if (trimmed[0] !== "{" && trimmed[0] !== "[") {
-      text += trimmed
-      fn?.({ type: "text", text: trimmed })
-      return
-    }
-    const event = jsonOf(trimmed)
-    if (!event || typeof event !== "object") return
-    const kind = String(event.type ?? "")
-    if (kind === "model") {
-      routedModel = String(event.model ?? routedModel)
+  let routedModel = ""
+  let status = ""
+  const deadline = Date.now() + RUN_WAIT_MS
+  let step = 0
+  for (;;) {
+    const record = await readRun(access, runId, signal)
+    if (record.model && record.model !== routedModel) {
+      routedModel = record.model
       fn?.({ type: "model", model: routedModel })
-    } else if (kind === "text" || kind === "delta" || kind === "content") {
-      const said = String(event.text ?? event.delta ?? event.content ?? "")
-      if (said) {
-        text += said
-        fn?.({ type: "text", text: said })
-      }
-    } else if (kind === "run_end" || kind === "done" || kind === "end") {
-      status = String(event.status ?? "ok")
-      fn?.({ type: "run_end", status })
-    } else if (kind === "error") {
-      // the upstream's own message can carry a secret the vendor echoed;
-      // redact it the way every other error path does, instead of taking
-      // the raw string verbatim
-      failure = reasonOf(trimmed) || "对话出错"
-      fn?.({ type: "error", message: failure })
     }
-  }
-
-  // readOnce reads one connection's worth of events from the cursor given,
-  // answering "done" once the run's end was seen and "" when the
-  // connection stopped before it.
-  const readOnce = async (after) => {
-    const url = eventsURL(after)
-    const signals = [AbortSignal.timeout(CHAT_TIMEOUT)]
-    if (signal) signals.push(signal)
-    let res
-    try {
-      // the run may still be starting: a 5xx on the first look is worth
-      // one more, and the body of a discarded answer has to be let go of
-      res = await onceAgain(async () => {
-        const got = await fetch(url, {
-          method: "GET",
-          headers: browserHeaders(url, {
-            Authorization: `Bearer ${access}`,
-            Accept: "text/event-stream",
-          }),
-          redirect: "manual",
-          signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
-        })
-        if (transient(got.status)) await got.body?.cancel?.().catch(() => {})
-        return got
-      })
-    } catch (err) {
-      if (signal?.aborted) throw err
-      throw errorOf(0, "", "读取对话流")
+    // the record is the answer written so far: hand on only what is new
+    if (record.content.length > text.length && record.content.startsWith(text)) {
+      const delta = record.content.slice(text.length)
+      text = record.content
+      fn?.({ type: "text", text: delta })
+    } else if (record.content && !record.content.startsWith(text)) {
+      // the run rewrote what it had said: the record is what it said, so
+      // take it whole rather than keep text it has since replaced
+      text = record.content
     }
-    if (!res.ok) {
-      const said = await readLimited(res).catch(() => "")
-      throw errorOf(res.status, said, "读取对话流")
+    status = record.status
+    if (status === "error" || status === "failed") {
+      const err = new Error(record.error || `对话出错（run 状态：${status}）`)
+      err.signIn = ""
+      throw err
     }
-
-    // the upstream replays a run it has already finished: the same events
-    // arrive again after run_end and [DONE], so stop at the run's end
-    // rather than at the end of the connection — reading on doubled every
-    // answer
-    const handle = sseEvents(onEvent, { stop: () => Boolean(status) })
-    await readStream(res, (chunk) => (handle(chunk) === "done" ? "done" : ""))
-    if (handle.end() === "done" || status) return "done"
-    return ""
+    if (status === "done" || Date.now() >= deadline) break
+    await pause(RUN_STEPS[Math.min(step, RUN_STEPS.length - 1)], signal)
+    step += 1
   }
-
-  // A connection that ends before the run's end says nothing about the
-  // run: it is opened again from the last event seen. The upstream does
-  // this now and then, and a half-read answer is worse than a slow one.
-  let ended = ""
-  for (let attempt = 0; attempt < 4 && !ended; attempt += 1) {
-    if (attempt) await pause(400 * attempt, signal)
-    ended = await readOnce(lastId || "0")
-  }
-  if (failure) {
-    const err = new Error(failure)
-    err.signIn = ""
-    throw err
-  }
+  fn?.({ type: "run_end", status: status || "ok" })
   fn?.({ type: "done" })
-
-  // The stream can end without the answer having been said (the run is
-  // still going, or the connection was dropped for good). The run's own
-  // record knows what it answered: read it there rather than hand the
-  // caller an empty reply, which reads as a failed turn everywhere above.
-  if (!text) {
-    const got = await answerOfRun(access, runId, signal).catch(() => ({ content: "", status: "" }))
-    if (got.content) {
-      text = got.content
-      fn?.({ type: "text", text: got.content })
-    }
-    if (!status && got.status) status = got.status
-  }
-
   return { status: status || "ok", text, model: routedModel }
+}
+
+// readRun reads what the run has said so far. Its content is a prefix of
+// the answer as it is being written, and its status says whether the run
+// is still going.
+async function readRun(access, runId, signal) {
+  const res = await onceAgain(() =>
+    request(`${BASE}/chat/api/runs/${encodeURIComponent(runId)}`, {
+      method: "GET",
+      key: access,
+      signal,
+    }),
+  )
+  if (!res.ok) throw errorOf(res.status, res.text, "读取对话状态")
+  const body = jsonOf(res.text) ?? {}
+  const data = body.data ?? body
+  return {
+    content: String(data.content ?? ""),
+    status: String(data.status ?? ""),
+    model: String(data.model ?? ""),
+    error: String(data.error ?? data.error_message ?? ""),
+  }
 }
 
 // pause waits, unless the caller gave up first.
@@ -271,41 +150,15 @@ const pause = (ms, signal) =>
     }, { once: true })
   })
 
-// ANSWER_WAIT_MS is how long a run that said nothing on its stream is
-// waited on before its record is taken as final. A long answer takes a
-// minute or more to write; giving up early is what made a good answer look
-// like none at all.
-const ANSWER_WAIT_MS = 120_000
+// RUN_WAIT_MS is how long a run is followed before the record is taken as
+// final. A long answer takes minutes to write; giving up early is what made
+// a good answer look like none at all.
+const RUN_WAIT_MS = 280_000
 
-// answerOfRun waits for the run to finish and reads what it answered, from
-// the run itself rather than from its stream. A run still going is waited
-// on, not read as empty: the record ends up holding what the stream would
-// have said.
-async function answerOfRun(access, runId, signal, wait = ANSWER_WAIT_MS) {
-  const deadline = Date.now() + wait
-  let said = ""
-  for (;;) {
-    let state = ""
-    try {
-      const res = await request(`${BASE}/chat/api/runs/${encodeURIComponent(runId)}`, {
-        method: "GET",
-        key: access,
-        signal,
-      })
-      if (res.ok) {
-        const body = jsonOf(res.text)
-        said = String(body?.content ?? body?.data?.content ?? "")
-        state = String(body?.status ?? "")
-        if (said) return { content: said, status: state }
-        if (state === "done" || state === "error" || state === "failed") return { content: "", status: state }
-      }
-    } catch (err) {
-      if (signal?.aborted) return { content: said, status: "" }
-    }
-    if (Date.now() >= deadline) return { content: said, status: "" }
-    await pause(1500, signal)
-  }
-}
+// RUN_STEPS is how long to wait between looks at the record: close together
+// at first, so a short answer shows at once, then a steady beat that is
+// quick enough to read as streaming but not a hammering of the endpoint.
+const RUN_STEPS = [250, 300, 400, 500, 700, 900, 1200]
 
 // fetchCatalog reads the models the upstream lists. which is "chat" (the
 // default) or "image"; each answers a list under data.
