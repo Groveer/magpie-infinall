@@ -8,7 +8,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { BAD_PASSWORD, startMock } from "./mock.mjs"
+import { BAD_PASSWORD, GOOGLE_EMAIL, OTP_CODE, OTP_SESSION, startMock } from "./mock.mjs"
 
 const RUNNER = new URL("plugin-runner.mjs", import.meta.url)
 
@@ -32,6 +32,7 @@ async function runOne(env, which) {
       INFINALL_REFRESH: env.refresh ?? mock.refresh,
       INFINALL_EMAIL: env.email ?? mock.email,
       INFINALL_PASSWORD: env.password ?? mock.password,
+      INFINALL_CODE: env.code ?? OTP_CODE,
       INFINALL_ROTATED: env.rotated ? "1" : "",
       INFINALL_IMAGE: env.image ? "1" : "",
     }
@@ -81,6 +82,62 @@ test("a wrong password fails to authorize", async () => {
   const got = await runOne({ password: BAD_PASSWORD }, "load")
   assert.equal(got.authorize, "failed")
   assert.match(got.authorizeError, /邮箱或密码/)
+})
+
+test("an email code signs in without a password", async () => {
+  const got = await runOne({}, "code")
+  assert.deepEqual(got.prompts, ["email"], "only the email is asked up front")
+  assert.equal(got.method, "code", "magpie is asked for the code mid-sign-in")
+  assert.equal(got.url, "", "there is no page to open")
+  assert.match(got.instructions, /test@example\.com/)
+  assert.equal(got.result, "success", got.error)
+  assert.ok(got.refresh, "the cookie is handed back for magpie to save")
+  assert.ok(got.expires > Date.now())
+  assert.equal(got.accountId, "test@example.com")
+  assert.deepEqual(JSON.parse(got.verifyBody), { sessionId: OTP_SESSION, code: OTP_CODE })
+  assert.ok(got.paths.includes("/api/v1/auth/identify"), got.paths.join(", "))
+  assert.ok(
+    got.paths.indexOf("/api/v1/auth/methods") >= 0 &&
+      got.paths.indexOf("/api/v1/auth/methods") < got.paths.indexOf("/api/v1/auth/identify"),
+    `the account is checked before a code is mailed: ${got.paths.join(", ")}`,
+  )
+  assert.ok(!got.paths.includes("/api/v1/auth/login"), "no password login was made")
+  assert.ok(!got.paths.includes("/api/v1/auth/refresh"), `the verify's own access went unused: ${got.paths.join(", ")}`)
+})
+
+test("an email with no account is turned away before a code is mailed", async () => {
+  // a code sign-in for an unknown address signs it up: a typo would be
+  // kept as an empty account
+  const got = await runOne({ email: "nobody@example.com" }, "code")
+  assert.equal(got.result, "failed")
+  assert.match(got.error, /还没有 Infinall 账户/)
+  assert.ok(got.paths.includes("/api/v1/auth/methods"), got.paths.join(", "))
+  assert.ok(!got.paths.includes("/api/v1/auth/identify"), `a code was mailed: ${got.paths.join(", ")}`)
+})
+
+test("an account that takes no code is told so", async () => {
+  const got = await runOne({ email: GOOGLE_EMAIL }, "code")
+  assert.equal(got.result, "failed")
+  assert.match(got.error, /不支持邮箱验证码登录/)
+  assert.ok(!got.paths.includes("/api/v1/auth/identify"), got.paths.join(", "))
+})
+
+test("a pasted code is read without its spaces", async () => {
+  const got = await runOne({ code: ` ${OTP_CODE.slice(0, 3)} ${OTP_CODE.slice(3)}\n` }, "code")
+  assert.equal(got.result, "success", got.error)
+})
+
+test("a wrong email code fails with the reason", async () => {
+  const got = await runOne({ code: "000000" }, "code")
+  assert.equal(got.result, "failed")
+  assert.match(got.error, /验证码不正确/)
+})
+
+test("a code that isn't six digits is turned away before it is sent", async () => {
+  const got = await runOne({ code: "12ab" }, "code")
+  assert.equal(got.result, "failed")
+  assert.match(got.error, /6 位数字/)
+  assert.ok(!got.paths.includes("/api/v1/auth/verify"), got.paths.join(", "))
 })
 
 test("a login that hands the cookie back in the body still signs in", async () => {

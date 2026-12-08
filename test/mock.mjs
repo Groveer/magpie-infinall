@@ -17,6 +17,13 @@ export const EMAIL = "test@example.com"
 export const PASSWORD = "correct-horse-battery-staple"
 export const BAD_PASSWORD = "wrong-password"
 
+// the code the mock "mails" for a code sign-in, and the attempt it names
+export const OTP_CODE = "246810"
+export const OTP_SESSION = "otp-session-mock"
+
+// an account that signs in with Google only: it takes no code
+export const GOOGLE_EMAIL = "google@example.com"
+
 // the access JWT the mock issues: a real (unsigned, but shaped) token
 // whose exp is far in the future, so a renewal isn't asked for mid-test.
 function makeJwt(secondsFromNow = 900) {
@@ -109,6 +116,62 @@ export async function startMock({
         const data = { email: EMAIL, userId: "user-mock", accessToken: makeJwt() }
         // a login that hands the token back in the body rather than a
         // Set-Cookie: the plugin reads either
+        if (tokenInBody) data.refreshToken = REFRESH
+        else headers["Set-Cookie"] = `refresh_token=${REFRESH}; Path=/; HttpOnly`
+        res.writeHead(200, headers)
+        res.end(JSON.stringify({ success: true, data }))
+        return
+      }
+
+      // which ways in an address takes: the account above takes a code or
+      // its password, the Google one neither, any other has no account
+      if (path === "/api/v1/auth/methods") {
+        const email = (() => {
+          try {
+            return String(JSON.parse(body)?.email ?? "")
+          } catch {
+            return ""
+          }
+        })()
+        const data =
+          email === EMAIL
+            ? { exists: true, methods: ["otp", "password"] }
+            : email === GOOGLE_EMAIL
+              ? { exists: true, methods: ["google"] }
+              : { exists: false, methods: ["otp"] }
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ success: true, data }))
+        return
+      }
+
+      // the code sign-in: identify "mails" a code and names the attempt,
+      // verify trades the attempt and the code for a session as a login does
+      if (path === "/api/v1/auth/identify" || path === "/api/v1/auth/verify") {
+        const parsed = (() => {
+          try {
+            return JSON.parse(body)
+          } catch {
+            return {}
+          }
+        })()
+        if (path === "/api/v1/auth/identify") {
+          if (!String(parsed?.email ?? "").includes("@")) {
+            res.writeHead(400, { "Content-Type": "application/json" })
+            res.end(JSON.stringify({ success: false, errorCode: "INVALID_EMAIL", message: "Invalid email" }))
+            return
+          }
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ success: true, data: { sessionId: OTP_SESSION } }))
+          return
+        }
+        if (parsed?.sessionId !== OTP_SESSION || parsed?.code !== OTP_CODE) {
+          res.writeHead(400, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ success: false, errorCode: "OTP_INVALID", message: "Invalid code" }))
+          return
+        }
+        current = REFRESH
+        const headers = { "Content-Type": "application/json" }
+        const data = { userId: "user-mock", accessToken: makeJwt(), isNewUser: false }
         if (tokenInBody) data.refreshToken = REFRESH
         else headers["Set-Cookie"] = `refresh_token=${REFRESH}; Path=/; HttpOnly`
         res.writeHead(200, headers)

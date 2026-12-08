@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0]
+
+### Added
+
+- **Email code sign-in (邮箱验证码).** A second sign-in method beside email & password: enter the
+  email, Infinall mails a 6-digit code, paste it where magpie asks. It is the app's own sign-in —
+  `POST /api/v1/auth/identify {email}` names the attempt, `POST /api/v1/auth/verify {sessionId, code}`
+  sets the same `refresh_token` cookie a password login does — so an account that never set a
+  password signs in without one, and no password is kept. A wrong (`OTP_INVALID`), expired
+  (`OTP_EXPIRED`) or throttled (`OTP_RATE_LIMITED`) code is named as such; starting again mails a
+  new code. Spaces or dashes in a pasted code are ignored. The address is checked first
+  (`POST /api/v1/auth/methods`): one with no account yet is turned away before a code is mailed,
+  rather than signed up as a new, empty account, and one that takes no code is told so.
+
 ## [0.2.9]
 
 ### Fixed

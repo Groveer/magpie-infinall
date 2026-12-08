@@ -1,9 +1,10 @@
 // The Infinall provider for magpie.
 //
-// One account is an email and a password, and one sign-in is one
-// refresh_token cookie on app.infinall.ai. There is no OAuth callback to
-// sit and wait for: the plugin posts the email and password to /auth/login
-// itself, keeps the session of its own that comes back, and from then on
+// One account is an email, and one sign-in is one refresh_token cookie on
+// app.infinall.ai. There is no OAuth page to sit and wait for: the plugin
+// signs in itself — the email and password to /auth/login, or a code
+// mailed to the email (/auth/identify, then /auth/verify) — keeps the
+// session of its own that comes back, and from then on
 // turns that cookie into a short-lived access JWT and keeps it renewed as
 // magpie's own auth.refresh does. Speaking for the account goes through
 // its own translation layer (OpenAI in, Infinall multipart + SSE out).
@@ -14,7 +15,7 @@
 
 import { BASE, NPM, PROVIDER, PROVIDER_NAME, accountOfAuth, metadataOf } from "./base.mjs"
 import { jsonOf } from "./http.mjs"
-import { normalizeEmail, normalizePassword, signIn } from "./login.mjs"
+import { checkAccount, normalizeCode, normalizeEmail, normalizePassword, sendCode, signIn, verifyCode } from "./login.mjs"
 import { jwtExp, makeSession } from "./session.mjs"
 import { fetchCatalog, fetchCredits } from "./chat.mjs"
 import { buildModels } from "./models.mjs"
@@ -40,38 +41,117 @@ const OPTIONS = [
 const SCAN_ACTION = "refresh-catalog"
 const SCAN_LABEL = "刷新模型列表"
 
-const PROMPTS = [
-  {
-    type: "text",
-    key: "email",
-    message: "Infinall 邮箱",
-    messages: { en: "Infinall email" },
-    placeholder: "you@example.com",
-    validate: (value) => {
-      try {
-        normalizeEmail(value)
-        return undefined
-      } catch (err) {
-        return err.message
-      }
-    },
+// EMAIL_PROMPT asks for the account's address: both ways in start there.
+const EMAIL_PROMPT = {
+  type: "text",
+  key: "email",
+  message: "Infinall 邮箱",
+  messages: { en: "Infinall email" },
+  placeholder: "you@example.com",
+  validate: (value) => {
+    try {
+      normalizeEmail(value)
+      return undefined
+    } catch (err) {
+      return err.message
+    }
   },
-  {
-    type: "password",
-    key: "password",
-    message: "Infinall 密码",
-    messages: { en: "Infinall password" },
-    placeholder: "在 app.infinall.ai 的「设置 → 安全」里设置的密码",
-    validate: (value) => {
-      try {
-        normalizePassword(value)
-        return undefined
-      } catch (err) {
-        return err.message
-      }
-    },
+}
+
+const PASSWORD_PROMPT = {
+  type: "password",
+  key: "password",
+  message: "Infinall 密码",
+  messages: { en: "Infinall password" },
+  placeholder: "在 app.infinall.ai 的「设置 → 安全」里设置的密码",
+  validate: (value) => {
+    try {
+      normalizePassword(value)
+      return undefined
+    } catch (err) {
+      return err.message
+    }
   },
-]
+}
+
+const PROMPTS = [EMAIL_PROMPT, PASSWORD_PROMPT]
+
+// keep turns a fresh sign-in — the refresh_token a login or a code left,
+// and the access it may have handed back — into what magpie saves. The
+// answer usually carries a live access; when it does not, the session buys
+// one with the cookie. Either way magpie saves a live sign-in rather than
+// an empty access it has to renew before the first request.
+async function keep({ email, refresh, access, signal }) {
+  const held = { type: "oauth", refresh, access, expires: jwtExp(access) }
+  const session = makeSession(() => held, { signal })
+  let expires
+  try {
+    const got = await session.now()
+    access = got.access
+    expires = got.expires
+    // the refresh call may have rotated the cookie: keep the new value, or
+    // magpie saves the stale one
+    if (got.refresh) refresh = got.refresh
+  } catch (err) {
+    return { type: "failed", error: err.message }
+  }
+  return {
+    type: "success",
+    refresh,
+    access,
+    expires,
+    accountId: email,
+    metadata: metadataOf({ email }),
+  }
+}
+
+// CODE_METHOD signs in with a code Infinall mails to the address, as the
+// app's own sign-in does (POST /auth/identify, then /auth/verify), once
+// /auth/methods says the address already has an account: no
+// password is asked for or kept. It is an "oauth" method of the "code"
+// kind because that is magpie's step for asking a code mid-sign-in:
+// authorize mails the code, and the callback trades it for the cookie.
+// There is no page to open, so the url is empty and the instructions say
+// where the code went. A wrong or expired code ends the attempt (magpie
+// finishes a sign-in once): starting again mails a new code.
+const CODE_METHOD = {
+  type: "oauth",
+  label: "邮箱验证码",
+  labels: { en: "Email code" },
+  prompts: [EMAIL_PROMPT],
+  authorize: async (inputs = {}, { signal } = {}) => {
+    let email
+    try {
+      email = normalizeEmail(inputs?.email)
+    } catch (err) {
+      return { type: "failed", error: err.message }
+    }
+    let sessionId
+    try {
+      // asked first: a code for an address with no account signs it up,
+      // and a mistyped one would be kept as an empty account
+      await checkAccount({ email, signal })
+      ;({ sessionId } = await sendCode({ email, signal }))
+    } catch (err) {
+      return { type: "failed", error: err.message }
+    }
+    return {
+      url: "",
+      method: "code",
+      instructions: `验证码已发送到 ${email}，请填写邮件里的 6 位验证码`,
+      callback: async (code, { signal: wait } = {}) => {
+        let refresh
+        let access
+        try {
+          ;({ refresh, access } = await verifyCode({ sessionId, code: normalizeCode(code), signal: wait }))
+        } catch (err) {
+          return { type: "failed", error: err.message }
+        }
+        return keep({ email, refresh, access, signal: wait })
+      },
+    }
+  },
+}
 
 export const InfinallPlugin = async (input = {}, options = {}) => {
   const option = (key, fallback) => {
@@ -129,33 +209,10 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
             } catch (err) {
               return { type: "failed", error: err.message }
             }
-            // The login usually hands back a live access too; when it does
-            // not, the session buys one with the cookie. Either way magpie
-            // saves a live sign-in rather than an empty access it has to
-            // renew before the first request.
-            const held = { type: "oauth", refresh, access, expires: jwtExp(access) }
-            const session = makeSession(() => held, { signal })
-            let expires
-            try {
-              const got = await session.now()
-              access = got.access
-              expires = got.expires
-              // the refresh call may have rotated the cookie: keep the
-              // new value, or magpie saves the stale one
-              if (got.refresh) refresh = got.refresh
-            } catch (err) {
-              return { type: "failed", error: err.message }
-            }
-            return {
-              type: "success",
-              refresh,
-              access,
-              expires,
-              accountId: email,
-              metadata: metadataOf({ email }),
-            }
+            return keep({ email, refresh, access, signal })
           },
         },
+        CODE_METHOD,
       ],
 
       // Unlike loader, magpie passes the stored auth snapshot to refresh.

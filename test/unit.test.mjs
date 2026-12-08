@@ -13,7 +13,7 @@ import {
 } from "../src/translate.mjs"
 import { buildModels, entryOf, normalizeModel } from "../src/models.mjs"
 import { jwtExp, makeSession, newRefresh } from "../src/session.mjs"
-import { loginError, normalizeEmail, normalizePassword } from "../src/login.mjs"
+import { codeError, loginError, normalizeCode, normalizeEmail, normalizePassword } from "../src/login.mjs"
 import { errorOf, onceAgain, waitFor } from "../src/http.mjs"
 
 test("errorOf reads an HTML 403 as a gateway block, not a sign-out", () => {
@@ -209,6 +209,34 @@ test("normalizePassword keeps the password exactly as typed", () => {
   assert.equal(normalizePassword("  spaced  "), "  spaced  ")
   assert.throws(() => normalizePassword(""), /密码/)
   assert.throws(() => normalizePassword("   "), /密码/)
+})
+
+test("normalizeCode reads a pasted code and turns away anything else", () => {
+  assert.equal(normalizeCode(" 246 810\n"), "246810")
+  assert.equal(normalizeCode("246-810"), "246810")
+  assert.throws(() => normalizeCode(""), /没有填写/)
+  assert.throws(() => normalizeCode("12ab"), /6 位数字/)
+  assert.throws(() => normalizeCode("1234567"), /6 位数字/)
+})
+
+test("codeError names a wrong, expired or throttled code, and a locked account", () => {
+  const of = (errorCode) => codeError(400, JSON.stringify({ success: false, errorCode }), "验证码登录", "验证码不正确或已过期，请重新开始登录")
+  assert.match(of("OTP_INVALID").message, /验证码不正确/)
+  assert.match(of("INVALID_OTP").message, /验证码不正确/)
+  assert.match(of("OTP_EXPIRED").message, /已过期/)
+  assert.match(of("OTP_RATE_LIMITED").message, /频繁/)
+  assert.match(of("ACCOUNT_LOCKED").message, /锁定/)
+})
+
+test("codeError says what the step turned away, and signs nothing out", () => {
+  // mailing a code turns away the address, not a code nobody has yet
+  const sent = codeError(403, JSON.stringify({ message: "Forbidden" }), "发送验证码", "上游没有接受这个邮箱")
+  assert.match(sent.message, /发送验证码被拒绝，上游没有接受这个邮箱/)
+  assert.doesNotMatch(sent.message, /验证码不正确/)
+  assert.ok(!sent.signIn, "a failed code step is not a sign-out")
+  const blocked = codeError(403, '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN"><HTML><HEAD><TITLE>403</TITLE>', "发送验证码", "上游没有接受这个邮箱")
+  assert.match(blocked.message, /网关拦截/)
+  assert.match(codeError(429, "", "发送验证码", "上游没有接受这个邮箱").message, /过于频繁/)
 })
 
 test("loginError reads a wrong password as such, and names the way out", () => {

@@ -1,7 +1,8 @@
 // The account's tokens: a short-lived access JWT the plugin keeps in
 // memory, and a durable refresh_token cookie it does not own.
 //
-// Infinall's sign-in is an email and a password (login.mjs); what comes
+// Infinall's sign-in is an email and a password, or an email and a code
+// mailed to it (login.mjs); what comes
 // back is a refresh_token cookie on app.infinall.ai. POST /auth/refresh
 // with that cookie gives { data: { accessToken } } — a JWT the plugin
 // sends as Bearer on every chat request. The refresh endpoint may rotate

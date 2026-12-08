@@ -49,6 +49,26 @@ try {
         paths: (log.requests ?? []).map((r) => r.path),
       }) + "\n",
     )
+  } else if (which === "code") {
+    // the email-code sign-in, as magpie runs it: authorize with the email,
+    // then the callback with the code the person pasted
+    const m = plugin.auth.methods.find((x) => x.type === "oauth")
+    const a = await m.authorize({ email }, {})
+    const out = { prompts: (m.prompts ?? []).map((p) => p.key), label: m.label }
+    if (a.type === "failed") {
+      out.result = "failed"
+      out.error = a.error
+    } else {
+      Object.assign(out, { method: a.method, url: a.url, instructions: a.instructions })
+      const res = await a.callback(process.env.INFINALL_CODE, {})
+      out.result = res.type
+      if (res.type === "failed") out.error = res.error
+      else Object.assign(out, { refresh: res.refresh, access: res.access, expires: res.expires, accountId: res.accountId })
+    }
+    const log = await (await fetch(`${process.env.INFINALL_BASE}/__log`)).json()
+    out.paths = (log.requests ?? []).map((r) => r.path)
+    out.verifyBody = (log.requests ?? []).find((r) => r.path === "/api/v1/auth/verify")?.body ?? ""
+    process.stdout.write(JSON.stringify(out) + "\n")
   } else if (which === "refresh") {
     const auth = { type: "oauth", refresh, access: "", expires: 0 }
     const got = await plugin.auth.refresh(auth, { id: "infinall" })

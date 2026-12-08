@@ -1,6 +1,6 @@
 # magpie-infinall
 
-An Infinall provider plugin for magpie: bring your Infinall (app.infinall.ai) models into magpie with an email and a password.
+An Infinall provider plugin for magpie: bring your Infinall (app.infinall.ai) models into magpie with your email — by a code Infinall mails you, or with a password.
 
 The plugin signs in to Infinall itself (`POST /api/v1/auth/login`) and keeps the `refresh_token` cookie that comes back as its own durable credential: it turns it into a short-lived access JWT, keeps it renewed as magpie's own `auth.refresh` does, and speaks for the account through its own translation layer (OpenAI in, Infinall's multipart run + polled run record out).
 
@@ -16,6 +16,17 @@ magpie reads the plugin's `magpie` manifest in `package.json` and lists "Infinal
 
 ## Sign in
 
+The **Infinall** provider offers two ways in. Both give the plugin a session of its own and leave your browser's alone.
+
+### Email code (邮箱验证码)
+
+1. In magpie, choose **Infinall → 邮箱验证码 (Email code)** and enter your email.
+2. Infinall mails a 6-digit code; paste it where magpie asks for the code.
+
+No password is needed or kept — only the session cookie the sign-in leaves. It is the app's own sign-in (`POST /api/v1/auth/identify`, then `POST /api/v1/auth/verify`). A wrong or expired code ends that attempt; start the sign-in again and a new code is mailed. Only an email that already has an Infinall account is signed in: the plugin asks first (`POST /api/v1/auth/methods`), so a mistyped address is turned away instead of signed up as a new, empty account — create the account at app.infinall.ai first.
+
+### Email & password (邮箱密码)
+
 1. Set a password on your Infinall account, once: open `https://app.infinall.ai/`, go to **设置 → 安全 (Settings → Security)** and set a new password. Infinall's signup is email + OTP only, so an account may not have one yet; the login the plugin uses needs it.
 2. In magpie, choose the **Infinall** provider and enter that email and password.
 
@@ -23,7 +34,7 @@ That's the whole credential. The plugin logs in, keeps the cookie the login sets
 
 The password is kept — in plain text, in magpie's own credential file `plugin-auth.json` (mode `0600`), the same place an API key would be — and is only ever sent to `app.infinall.ai/api/v1/auth/login`. Signing the account out of every session in Infinall, or changing the password, ends the plugin's session too — enter the new password in magpie to sign in again.
 
-If you would rather not give the plugin your password, Infinall also accepts an email + OTP sign-in; that flow is not implemented here (magpie has no step to ask for a code mid-login), so the email + password is what this plugin offers.
+If you would rather not give the plugin your password, use the email code instead.
 
 ## What you get
 
@@ -62,7 +73,7 @@ The plugin reads its options from magpie's provider settings:
 npm test
 ```
 
-The tests run the plugin against a local mock of Infinall's upstream (a loopback server that answers `/auth/login`, `/auth/refresh`, the catalogs, and a two-step chat), so no network and no real account is touched. The plugin reads `INFINALL_BASE` / `INFINALL_CREDITS_BASE` off the environment before its constants are read, which is how the tests point it at the mock.
+The tests run the plugin against a local mock of Infinall's upstream (a loopback server that answers `/auth/login`, `/auth/methods` + `/auth/identify` + `/auth/verify`, `/auth/refresh`, the catalogs, and a two-step chat), so no network and no real account is touched. The plugin reads `INFINALL_BASE` / `INFINALL_CREDITS_BASE` off the environment before its constants are read, which is how the tests point it at the mock.
 
 ## License
 
