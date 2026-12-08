@@ -168,6 +168,23 @@ export function errorOf(status, text, what, { signIn = true, rejected = "refresh
 
 // request asks the service one thing and reads a bounded answer.
 //   { status, ok, headers, text }
+// browserHeaders is the header bag a browser carries when it calls the
+// SPA: a real User-Agent plus Origin and Referer. Without them some
+// gateway rules treat the call as a bot and answer a block page.
+export function browserHeaders(url, headers) {
+  const own = new Headers(headers ?? {})
+  if (!own.has("User-Agent")) own.set("User-Agent", USER_AGENT)
+  let origin = ""
+  try {
+    origin = new URL(url).origin
+  } catch {
+    // a bad url fails at fetch; leave the headers off
+  }
+  if (origin && !own.has("Origin")) own.set("Origin", origin)
+  if (origin && !own.has("Referer")) own.set("Referer", `${origin}/`)
+  return own
+}
+
 // A caller's signal ends it early; its own deadline ends it too. headers
 // are set as given (Content-Type, Cookie, …) with no defaults beyond
 // Accept and a Chrome User-Agent.
@@ -180,21 +197,10 @@ export async function request(url, {
   signal,
   headers,
 } = {}) {
-  const own = new Headers(headers ?? {})
+  const own = browserHeaders(url, headers)
   if (key) own.set("Authorization", `Bearer ${key}`)
   if (refresh) own.set("Cookie", refreshCookie(refresh))
   own.set("Accept", "application/json")
-  if (!own.has("User-Agent")) own.set("User-Agent", USER_AGENT)
-  // a browser request to the SPA carries Origin and Referer; without them
-  // some gateway rules treat the call as a bot and answer a block page.
-  let origin = ""
-  try {
-    origin = new URL(url).origin
-  } catch {
-    // a bad url fails at fetch; leave the headers off
-  }
-  if (origin && !own.has("Origin")) own.set("Origin", origin)
-  if (origin && !own.has("Referer")) own.set("Referer", `${origin}/`)
 
   let payload = body
   if (body !== undefined && !(body instanceof ReadableStream) && typeof body !== "string" && !(body instanceof Uint8Array)) {

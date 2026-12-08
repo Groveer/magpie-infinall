@@ -121,7 +121,8 @@ test("the chat request carries the multipart fields", async () => {
 test("the usage card reads the account's credit", async () => {
   const got = await runOne({}, "usage")
   assert.ok(got.usage.user, "the card names the account")
-  assert.equal(got.usage.credits, "42.5")
+  assert.equal(got.usage.credits, "1000", "the balance is the account's total")
+  assert.ok(!got.usage.error, got.usage.error)
 })
 
 test("the image catalog is listed alongside the chat models", async () => {

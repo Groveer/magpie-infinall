@@ -12,7 +12,7 @@ import {
   upstreamId,
 } from "../src/translate.mjs"
 import { buildModels, entryOf, normalizeModel } from "../src/models.mjs"
-import { jwtExp, newRefresh } from "../src/session.mjs"
+import { jwtExp, makeSession, newRefresh } from "../src/session.mjs"
 import { sseEvents } from "../src/chat.mjs"
 import { loginError, normalizeEmail, normalizePassword } from "../src/login.mjs"
 import { errorOf } from "../src/http.mjs"
@@ -161,6 +161,21 @@ test("newRefresh reads a rotated cookie off Set-Cookie", () => {
   const headers = { getSetCookie: () => ['refresh_token=rotated-abc; Path=/; HttpOnly'] }
   assert.equal(newRefresh(headers), "rotated-abc")
   assert.equal(newRefresh({ getSetCookie: () => [] }), "")
+})
+
+// magpie hands the auth hooks an async getAuth (`async () => authCopy(key)`
+// in host.js), so a session that read it synchronously saw a Promise, took
+// its missing type for a signed-out account and failed every request.
+test("makeSession reads an async getAuth, as magpie hands it", async () => {
+  const auth = { type: "oauth", refresh: "refresh-abc", access: "access-abc", expires: Date.now() + 3_600_000 }
+  const session = makeSession(async () => auth)
+  assert.deepEqual(await session.now(), { access: "access-abc", expires: auth.expires })
+})
+
+test("makeSession reads a sync getAuth too", async () => {
+  const auth = { type: "oauth", refresh: "refresh-abc", access: "access-abc", expires: Date.now() + 3_600_000 }
+  const session = makeSession(() => auth)
+  assert.equal((await session.now()).access, "access-abc")
 })
 
 test("normalizeEmail reads the address a person types", () => {

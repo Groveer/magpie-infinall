@@ -8,8 +8,8 @@
 // three, and this file only speaks the upstream's own shape.
 
 import { randomUUID } from "node:crypto"
-import { CREDITS, ORIGIN, modelsURL } from "./base.mjs"
-import { CHAT_TIMEOUT, errorOf, jsonOf, reasonOf, readLimited, readStream, request } from "./http.mjs"
+import { BASE, CREDITS, modelsURL } from "./base.mjs"
+import { CHAT_TIMEOUT, browserHeaders, errorOf, jsonOf, reasonOf, readLimited, readStream, request } from "./http.mjs"
 
 // multipart builds a multipart/form-data body and its Content-Type. Every
 // field is sent as text, as the SPA sends them.
@@ -93,7 +93,7 @@ export async function runChat({ access, message, history = [], model, title = ""
     time_zone: String(timeZone ?? ""),
   })
 
-  const started = await request(`${ORIGIN}/chat/api/chat`, {
+  const started = await request(`${BASE}/chat/api/chat`, {
     method: "POST",
     key: access,
     headers: { "Content-Type": form.contentType },
@@ -110,17 +110,17 @@ export async function runChat({ access, message, history = [], model, title = ""
     throw err
   }
 
-  const url = `${ORIGIN}/chat/api/runs/${encodeURIComponent(runId)}/events?after=0`
+  const url = `${BASE}/chat/api/runs/${encodeURIComponent(runId)}/events?after=0`
   let res
   const signals = [AbortSignal.timeout(CHAT_TIMEOUT)]
   if (signal) signals.push(signal)
   try {
     res = await fetch(url, {
       method: "GET",
-      headers: {
+      headers: browserHeaders(url, {
         Authorization: `Bearer ${access}`,
         Accept: "text/event-stream",
-      },
+      }),
       redirect: "manual",
       signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
     })
@@ -140,11 +140,19 @@ export async function runChat({ access, message, history = [], model, title = ""
   const onEvent = (payload) => {
     const trimmed = payload.trim()
     if (!trimmed) return
-    // a bare string payload is a chunk of the answer
+    // a bare string payload is a chunk of the answer: JSON-quoted, so a
+    // quote inside the text arrives escaped and has to be read back
+    if (trimmed[0] === '"') {
+      const said = String(jsonOf(trimmed) ?? "")
+      if (said) {
+        text += said
+        fn?.({ type: "text", text: said })
+      }
+      return
+    }
     if (trimmed[0] !== "{" && trimmed[0] !== "[") {
-      const said = trimmed.replace(/^"|"$/g, "")
-      text += said
-      fn?.({ type: "text", text: said })
+      text += trimmed
+      fn?.({ type: "text", text: trimmed })
       return
     }
     const event = jsonOf(trimmed)
@@ -220,7 +228,9 @@ export async function fetchCredits({ access, signal } = {}) {
     if (!res.ok) return { error: reasonOf(res.text) || `HTTP ${res.status}` }
     const body = jsonOf(res.text)
     const data = body?.data ?? body ?? {}
-    const amount = Number(data.balance ?? data.credits ?? data.amount)
+    // the account's balance is `total` (free + pro); the older fields are
+    // read too so a tighter payload still shows something
+    const amount = Number(data.total ?? data.balance ?? data.credits ?? data.amount)
     return Number.isFinite(amount) ? { balance: amount } : {}
   } catch (err) {
     return { error: err?.message ?? String(err) }

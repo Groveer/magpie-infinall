@@ -150,11 +150,11 @@ export async function startMock({ rotated = false, tokenInBody = false } = {}) {
           return
         }
         res.writeHead(200, { "Content-Type": "application/json" })
-        res.end(JSON.stringify({ data: { balance: 42.5 } }))
+        res.end(JSON.stringify({ success: true, data: { free_credits: 1000, pro_credits: 0, total: 1000, is_negative: false } }))
         return
       }
 
-      if (path === "/chat/api/chat") {
+      if (path === "/api/v1/chat/api/chat") {
         if (!access) {
           res.writeHead(401, { "Content-Type": "application/json" })
           res.end(JSON.stringify({ error: { message: "no access" } }))
@@ -166,7 +166,7 @@ export async function startMock({ rotated = false, tokenInBody = false } = {}) {
         return
       }
 
-      const runMatch = path.match(/^\/chat\/api\/runs\/([^/]+)\/events$/)
+      const runMatch = path.match(/^\/api\/v1\/chat\/api\/runs\/([^/]+)\/events$/)
       if (runMatch) {
         if (!access) {
           res.writeHead(401, { "Content-Type": "application/json" })

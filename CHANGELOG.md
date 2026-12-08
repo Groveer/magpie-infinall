@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1]
+
+### Fixed
+
+- **Every request answered 「这个账户没有保存登录状态，请重新登录」.**
+  magpie hands its plugins an async `getAuth` (`async () => authCopy(key)`
+  in `host.js`, read by its own fixtures as `await n()`), and the session
+  read it synchronously: it got a Promise, saw no `type` on it, took that
+  for a signed-out account, and failed every chat request — and the
+  credits card — however well the sign-in had gone. The read is awaited
+  now, and the test runner hands the hooks an async `getAuth` as magpie
+  does, so a sync-only read can't come back.
+- **Chat answered `409 Server Action unavailable`.** The conversation
+  itself, and the run's event stream, live under the API prefix
+  (`/api/v1/chat/api/chat`, `/api/v1/chat/api/runs/<id>/events`), not on
+  the origin root where the plugin posted them.
+- **The event stream was `403`d by the gateway.** That one fetch carried
+  only `Authorization` and `Accept`; it now sends the same browser headers
+  (User-Agent, Origin, Referer) as every other call, which is what the
+  block page was reacting to.
+- **The Usage card showed no credits.** Infinall's balance is `data.total`
+  (`free_credits` + `pro_credits`); the plugin read `balance`, `credits`
+  and `amount`, none of which the host sends.
+- Answer chunks that carry a quote are read as the JSON string they are,
+  instead of being unwrapped with a regex that left the escapes in.
+
 ## [0.2.0]
 
 ### Changed — breaking

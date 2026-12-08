@@ -51,7 +51,7 @@ try {
     )
   } else if (which === "refresh") {
     const auth = { type: "oauth", refresh, access: "", expires: 0 }
-    const got = await plugin.auth.refresh(() => auth, { id: "infinall" })
+    const got = await plugin.auth.refresh(async () => auth, { id: "infinall" })
     process.stdout.write(JSON.stringify({ renewed: !!got, refresh: got?.refresh, expires: got?.expires }) + "\n")
   } else if (which === "refresh-twice") {
     // magpie never re-saves the rotated value in the retry path: the session
@@ -60,7 +60,7 @@ try {
     // the rotated cookie — a mock that takes only the rotated value 401s a
     // stale one.
     const auth = { type: "oauth", refresh, access: "", expires: 0 }
-    const getAuth = () => auth
+    const getAuth = async () => auth
     const r1 = await plugin.auth.refresh(getAuth, { id: "infinall" })
     if (!r1) throw new Error("first renewal failed")
     const r2 = await plugin.auth.refresh(getAuth, { id: "infinall" })
@@ -68,7 +68,7 @@ try {
     process.stdout.write(JSON.stringify({ renewed: !!r2, refresh: r2?.refresh }) + "\n")
   } else if (which === "chat") {
     const auth = { type: "oauth", refresh, access: "", expires: 0 }
-    const loader = await plugin.auth.loader(() => auth, { id: "infinall" })
+    const loader = await plugin.auth.loader(async () => auth, { id: "infinall" })
     const res = await loader.fetch(`${process.env.INFINALL_BASE}/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -78,24 +78,24 @@ try {
     process.stdout.write(JSON.stringify({ status: res.status, text }) + "\n")
   } else if (which === "multipart") {
     const auth = { type: "oauth", refresh, access: "", expires: 0 }
-    const loader = await plugin.auth.loader(() => auth, { id: "infinall" })
+    const loader = await plugin.auth.loader(async () => auth, { id: "infinall" })
     await loader.fetch(`${process.env.INFINALL_BASE}/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: "claude-opus-5-5", messages: [{ role: "user", content: "hello" }], stream: false }),
     })
     const log = await (await fetch(`${process.env.INFINALL_BASE}/__log`)).json()
-    const chatRequest = log.requests.find((r) => r.path === "/chat/api/chat")
+    const chatRequest = log.requests.find((r) => r.path === "/api/v1/chat/api/chat")
     process.stdout.write(JSON.stringify({ chatRequest }) + "\n")
   } else if (which === "usage") {
     const auth = { type: "oauth", refresh, access: "", expires: 0 }
-    const usage = await plugin.auth.usage(() => auth, { id: "infinall" })
+    const usage = await plugin.auth.usage(async () => auth, { id: "infinall" })
     process.stdout.write(JSON.stringify({ usage }) + "\n")
   } else if (which === "image") {
     // magpie renews the account before it lists models: simulate that by
     // calling auth.refresh first, then models with the renewed snapshot
     const auth0 = { type: "oauth", refresh, access: "", expires: 0 }
-    const got = await plugin.auth.refresh(() => auth0, { id: "infinall" })
+    const got = await plugin.auth.refresh(async () => auth0, { id: "infinall" })
     const auth = { ...auth0, ...got }
     const models = await plugin.provider.models({ id: "infinall" }, { auth })
     process.stdout.write(JSON.stringify({ models }) + "\n")

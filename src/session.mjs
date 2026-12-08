@@ -67,8 +67,13 @@ export function makeSession(getAuth, { signal } = {}) {
   // one-way step, and renewing with the stale one can sign the account
   // out for good. It lives only as long as the session; magpie's own
   // auth.refresh is what keeps it across a restart.
-  const fresh = () => {
-    const auth = getAuth() ?? {}
+  //
+  // magpie hands these hooks an async getAuth (`async () => authCopy(key)`
+  // in host.js, as its own fixtures read it with `await n()`), so the read
+  // is awaited: a synchronous call would see a Promise, take its missing
+  // type for a signed-out account, and fail every request.
+  const fresh = async () => {
+    const auth = (await getAuth()) ?? {}
     if (auth.type !== "oauth") return undefined
     const refresh = (rotatedRefresh || (typeof auth.refresh === "string" ? auth.refresh.trim() : ""))
     const access = typeof auth.access === "string" ? auth.access.trim() : ""
@@ -79,7 +84,7 @@ export function makeSession(getAuth, { signal } = {}) {
   const cached = () => (held && !due(held.expires) ? held.access : "")
 
   async function renew() {
-    const auth = fresh()
+    const auth = await fresh()
     if (!auth) return undefined
     if (!auth.refresh) throw new Error("这个账户没有 refresh_token，请重新登录")
     if (renewing) return renewing
@@ -134,7 +139,7 @@ export function makeSession(getAuth, { signal } = {}) {
     // cookie, refresh carries the new one — a caller that keeps the account
     // (a sign-in) must hand it back, or the rotation is lost.
     async now() {
-      const auth = fresh()
+      const auth = await fresh()
       if (!auth) throw new Error("这个账户没有保存登录状态，请重新登录")
       if (cached()) return { access: cached(), expires: held.expires }
       if (auth.access && !due(auth.expires)) {
