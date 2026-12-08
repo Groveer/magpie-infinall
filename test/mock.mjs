@@ -51,7 +51,7 @@ export function chatEvents(text, { routed } = {}) {
 
 // startMock brings up a mock server and returns the handles tests use.
 // stopMock shuts it down.
-export async function startMock({ rotated = false, tokenInBody = false } = {}) {
+export async function startMock({ rotated = false, tokenInBody = false, answer = "Hello, world!", replay = false } = {}) {
   const requests = []
   // which cookie the refresh endpoint takes next: the original, then, once
   // rotated, the rotated value on every later call (so a session that
@@ -174,7 +174,11 @@ export async function startMock({ rotated = false, tokenInBody = false } = {}) {
           return
         }
         res.writeHead(200, { "Content-Type": "text/event-stream" })
-        res.end(chatEvents("Hello, world!", { routed: "claude-opus-5-5" }))
+        // the real upstream replays a finished run on the same stream: with
+        // replay on, the mock does too, so a reader that stops at the run's
+        // end shows up as not doubling the answer
+        const run = chatEvents(answer, { routed: "claude-opus-5-5" })
+        res.end(replay ? run + run : run)
         return
       }
 

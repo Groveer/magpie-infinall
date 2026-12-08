@@ -103,7 +103,8 @@ export function splitMessages(messages = [], toolPreamble = "") {
 
 // buildToolPreamble is what tells the model to write tool calls as
 // fenced blocks: the upstream has no tool channel, so the translation
-// asks for them in-band.
+// asks for them in-band. It has to be emphatic: a model in this product
+// otherwise answers "I have no tools in this chat" and stops there.
 export function buildToolPreamble(tools = [], toolChoice) {
   if (!Array.isArray(tools) || !tools.length) return ""
   const defs = tools
@@ -117,16 +118,24 @@ export function buildToolPreamble(tools = [], toolChoice) {
     .join("\n")
   const forced =
     toolChoice && toolChoice !== "auto" && toolChoice !== "none"
-      ? ` (you MUST call ${typeof toolChoice === "object" ? toolChoice.function?.name ?? "tool" : String(toolChoice)})`
+      ? ` This request requires it: call ${typeof toolChoice === "object" ? toolChoice.function?.name ?? "a tool" : String(toolChoice)} now, before any other text.`
       : ""
   return [
-    "You have access to the following tools:",
+    "[tool protocol] You are running inside a client that executes tools FOR you. Your own code cannot touch the machine, but the client can, and it will: when you emit a tool call block the client runs that tool and sends the result back as the next message.",
+    "",
+    "Tools available to you:",
     defs,
-    "When you want to call a tool, output exactly one fenced block:",
+    "",
+    "To call one, end your reply with a fenced block in exactly this shape:",
     "```tool_call",
-    '{"name":"<tool_name>","arguments":{...}}',
+    '{"name":"<tool_name>","arguments":{<arguments>}}',
     "```",
-    "You may output several such blocks. Do not invent tool names. Output no other text inside a block." + forced,
+    "",
+    "Rules:",
+    "- Emitting that block IS calling the tool. Never reply that you cannot read files, run commands, browse, or reach the user's machine, and never ask the user to do it by hand: you can, through the client.",
+    "- Any prose you want goes before the block; the block is the last thing in the reply.",
+    "- One JSON object per block, with the exact tool name and every required argument. Several blocks are allowed.",
+    "- After a tool result arrives, keep going: call another tool or give the final answer." + forced,
   ].join("\n")
 }
 
@@ -313,23 +322,27 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
     chunks.push(`data: ${JSON.stringify(chunk)}\n\n`)
   }
   push({ role: "assistant", content: "" })
-  for (const c of text.match(/[\s\S]{1,512}/g) ?? []) {
+  // the answer half of the split: a tool_call block is delivered as a
+  // tool_call delta, so it must not also be streamed as text
+  for (const c of parsed.text.match(/[\s\S]{1,512}/g) ?? []) {
     push({ content: c })
   }
   if (calls.length) {
     const oc = openaiToolCalls(calls)
-    for (const call of oc) {
+    // every call needs its own index: a shared index makes the SDK fold
+    // them into one
+    oc.forEach((call, i) => {
       push({
         tool_calls: [
           {
-            index: 0,
+            index: i,
             id: call.id,
             type: "function",
             function: { name: call.function.name, arguments: call.function.arguments },
           },
         ],
       })
-    }
+    })
   }
   push({}, finish)
   chunks.push("data: [DONE]\n\n")

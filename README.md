@@ -38,7 +38,7 @@ Every model the account's catalog lists, under the Infinall provider:
 Infinall's chat upstream has no native tool channel and no system role, so the translation layer:
 
 - folds the system message into the first user turn,
-- asks the model to write fenced ` ```tool_call ` blocks in its answer and parses them back into OpenAI `tool_calls` (the same shim the community's infinall-bridge uses),
+- asks the model to write fenced ` ```tool_call ` blocks in its answer and parses them back into OpenAI `tool_calls` (the same shim the community's infinall-bridge uses). The preamble has to say outright that emitting a block *is* calling the tool — told less, the model answers that it has no tools;
 - renders the answer as an OpenAI chat-completion stream, so magpie and the SDK see a normal provider.
 
 ## What magpie sees

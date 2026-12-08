@@ -35,18 +35,29 @@ export function multipart(fields) {
 // [DONE] ends the stream. It returns "done" once [DONE] was seen. A final
 // event with no trailing blank line is flushed when the stream ends, so a
 // [DONE] the upstream didn't newline still ends the run.
-export function sseEvents(fn) {
+export function sseEvents(fn, { stop } = {}) {
   let buffer = ""
   let data = []
+  let ended = false
   const flush = () => {
     if (!data.length) return ""
     const payload = data.join("\n")
     data = []
-    if (payload === "[DONE]") return "done"
+    if (payload === "[DONE]") {
+      ended = true
+      return "done"
+    }
     fn(payload)
+    // the run can end before the connection does: the upstream replays a
+    // finished run on the same stream, so once stop says so, drop the rest
+    if (stop?.(payload)) {
+      ended = true
+      return "done"
+    }
     return ""
   }
   const handle = (chunk) => {
+    if (ended) return "done"
     buffer += chunk
     let at = 0
     for (;;) {
@@ -61,8 +72,8 @@ export function sseEvents(fn) {
       const m = line.match(/^data:\s?(.*)$/)
       if (m) data.push(m[1])
     }
-    buffer = buffer.slice(at)
-    return ""
+    buffer = ended ? "" : buffer.slice(at)
+    return ended ? "done" : ""
   }
   // end closes whatever the last chunk left pending, in case the stream
   // ended on a final data line with no blank line after it. It answers
@@ -179,13 +190,26 @@ export async function runChat({ access, message, history = [], model, title = ""
     }
   }
 
-  const handle = sseEvents(onEvent)
-  await readStream(res, (chunk, all) => {
-    if (handle(chunk, all) === "done") fn?.({ type: "done" })
+  // the upstream replays a run it has already finished: the same events
+  // arrive again after run_end and [DONE], so stop at the run's end rather
+  // than at the end of the connection — reading on doubled every answer
+  const handle = sseEvents(onEvent, { stop: () => !!status })
+  let closed = false
+  const close = () => {
+    if (closed) return
+    closed = true
+    fn?.({ type: "done" })
+  }
+  await readStream(res, (chunk) => {
+    if (handle(chunk) === "done") {
+      close()
+      return "done"
+    }
+    return ""
   })
   // the stream ended: close whatever the last chunk left pending, so a
   // [DONE] with no trailing blank line still ends the run
-  if (handle.end() === "done") fn?.({ type: "done" })
+  if (handle.end() === "done" || status) close()
 
   if (failure) {
     const err = new Error(failure)

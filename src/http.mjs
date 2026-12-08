@@ -66,7 +66,8 @@ export async function readLimited(res, limit = BODY_LIMIT) {
 
 // readStream reads a streaming response body all the way through, handing
 // each text chunk to fn. A streaming chat's body is the answer, so it is
-// not bounded the way a catalog's is.
+// not bounded the way a catalog's is. fn returns "done" to end the read
+// early: a stream can keep talking after the run it carries has finished.
 export async function readStream(res, fn, { limit = 16 * 1024 * 1024 } = {}) {
   const reader = res.body?.getReader?.()
   if (!reader) return ""
@@ -78,7 +79,7 @@ export async function readStream(res, fn, { limit = 16 * 1024 * 1024 } = {}) {
       if (done) break
       const chunk = decoder.decode(value, { stream: true })
       text += chunk
-      if (fn) fn(chunk, text)
+      if (fn && fn(chunk, text) === "done") break
     }
     text += decoder.decode()
   } finally {

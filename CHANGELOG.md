@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2]
+
+### Fixed
+
+- **Every answer arrived twice, glued together** (「我是 Infinall Chat…我是 Infinall Chat…」).
+  The upstream replays a run it has already finished on the *same* SSE stream: after
+  `run_end` and `[DONE]` the identical events arrive again. The reader only stopped at
+  the end of the connection, so it appended the replay. It now stops at the run's end
+  (`run_end`, or `[DONE]`), dropping whatever the chunk still carried.
+
+- **A streamed answer leaked the tool fence.** The stream pushed the raw text, so a
+  ` ```tool_call ` block reached the client as answer content even though the
+  `tool_calls` delta was sent beside it. The stream now pushes the split-off answer.
+
+- **Several tool calls shared `index: 0`**, so the SDK folded them into one. Each call
+  now carries its own index.
+
+### Changed
+
+- **The tool preamble says what it means.** A model in this product otherwise answers
+  「I can't read `/etc/hostname` because no local-file tool is available in this chat」
+  and stops. It now states that emitting a block *is* running the tool, that the client
+  executes it, and that replying "I have no tools" is wrong. Verified live against
+  Claude Opus 5.5: tool call on turn one, prose answer after the tool result.
+
 ## [0.2.1]
 
 ### Fixed

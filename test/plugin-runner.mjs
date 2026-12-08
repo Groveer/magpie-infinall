@@ -76,6 +76,34 @@ try {
     })
     const text = await res.text()
     process.stdout.write(JSON.stringify({ status: res.status, text }) + "\n")
+  } else if (which === "tools") {
+    // one tool offered, streamed: the fenced call the model writes has to
+    // come back as an OpenAI tool_call delta, not as answer text
+    const auth = { type: "oauth", refresh, access: "", expires: 0 }
+    const loader = await plugin.auth.loader(async () => auth, { id: "infinall" })
+    const res = await loader.fetch(`${process.env.INFINALL_BASE}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-opus-5-5",
+        stream: true,
+        messages: [{ role: "user", content: "Read /etc/hostname" }],
+        tools: [
+          {
+            type: "function",
+            function: {
+              name: "read_file",
+              description: "Read a file from the user's machine",
+              parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+            },
+          },
+        ],
+      }),
+    })
+    const text = await res.text()
+    const log = await (await fetch(`${process.env.INFINALL_BASE}/__log`)).json()
+    const chatRequest = log.requests.find((r) => r.path === "/api/v1/chat/api/chat")
+    process.stdout.write(JSON.stringify({ status: res.status, text, chatRequest }) + "\n")
   } else if (which === "multipart") {
     const auth = { type: "oauth", refresh, access: "", expires: 0 }
     const loader = await plugin.auth.loader(async () => auth, { id: "infinall" })

@@ -16,7 +16,12 @@ const RUNNER = new URL("plugin-runner.mjs", import.meta.url)
 // returns what the child printed as a JSON value. The child exits 1 and
 // carries the error in its JSON when a step failed.
 async function runOne(env, which) {
-  const mock = await startMock({ rotated: !!env.rotated, tokenInBody: !!env.tokenInBody })
+  const mock = await startMock({
+    rotated: !!env.rotated,
+    tokenInBody: !!env.tokenInBody,
+    answer: env.answer,
+    replay: !!env.replay,
+  })
   try {
     const fullEnv = {
       ...process.env,
@@ -107,6 +112,31 @@ test("loader.fetch streams an OpenAI chat completion", async () => {
   assert.match(got.text, /data: /, "streams OpenAI chunks")
   assert.match(got.text, /claude-opus-5-5/, "routes the model")
   assert.match(got.text, /Hello, world!/, "the answer's text arrives")
+})
+
+test("an answer the upstream replays on the same stream arrives once", async () => {
+  // the real upstream resends a finished run after run_end and [DONE]: a
+  // reader that waits for the connection to close gets the answer twice
+  const got = await runOne({ replay: true }, "chat")
+  const answer = got.text
+    .split("\n")
+    .filter((line) => line.startsWith("data: {") && line.includes('"content"'))
+    .map((line) => JSON.parse(line.slice(6)).choices[0].delta.content ?? "")
+    .join("")
+  assert.equal(answer, "Hello, world!", "one answer, not two")
+})
+
+test("a fenced tool call comes back as an OpenAI tool_call", async () => {
+  const answer = 'Sure.\n```tool_call\n{"name":"read_file","arguments":{"path":"/etc/hostname"}}\n```'
+  const got = await runOne({ answer }, "tools")
+  assert.equal(got.status, 200)
+  assert.match(got.text, /"tool_calls"/, "the call is a tool_call delta")
+  assert.match(got.text, /"name":"read_file"/)
+  assert.match(got.text, /"arguments":"\{\\"path\\"/, "the arguments travel as a JSON string")
+  assert.match(got.text, /"finish_reason":"tool_calls"/)
+  assert.ok(!got.text.includes("```tool_call"), "the fenced block is not also answer text")
+  assert.match(got.chatRequest.body, /tool protocol/, "the model is told how to call")
+  assert.match(got.chatRequest.body, /read_file/)
 })
 
 test("the chat request carries the multipart fields", async () => {

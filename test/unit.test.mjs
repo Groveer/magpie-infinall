@@ -65,6 +65,17 @@ test("sseEvents ends on [DONE], and flushes a [DONE] the stream ends on", () => 
   assert.equal(h2.end(), "done")
 })
 
+test("sseEvents drops what arrives after the run's end", () => {
+  // the upstream replays a finished run on the same stream: everything
+  // after the event stop names has to be ignored, not appended
+  const seen = []
+  let status = ""
+  const h = sseEvents((p) => { seen.push(p); if (p.includes("run_end")) status = "ok" }, { stop: () => !!status })
+  assert.equal(h('data: {"type":"text","text":"a"}\n\ndata: {"type":"run_end","status":"ok"}\n\ndata: {"type":"text","text":"a"}\n\n'), "done")
+  assert.equal(h('data: {"type":"text","text":"a"}\n\n'), "done", "later chunks are ignored")
+  assert.equal(seen.length, 2, "the replay never reaches the handler")
+})
+
 test("parseToolCalls pulls tool_call blocks out of an answer", () => {
   const text = "Working on it.\n```tool_call\n{\"name\":\"search\",\"arguments\":{\"q\":\"x\"}}\n```\nDone."
   const { text: clean, calls } = parseToolCalls(text, ["search"])
