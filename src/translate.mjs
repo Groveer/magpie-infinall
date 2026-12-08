@@ -245,7 +245,10 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
   const id = `chatcmpl-${randomUUID().replace(/-/g, "").slice(0, 24)}`
   const created = Math.floor(Date.now() / 1000)
 
-  const run = (message) => runChat({ access, message, history, model: modelId, title, signal })
+  const run = (message) => runChat({
+    access, message, history, model: modelId, title, signal,
+    incomplete: (text) => parseToolCalls(text, toolNames).invalid,
+  })
   let reply = await run(message)
   let parsed = parseToolCalls(reply.text, toolNames)
   if (parsed.invalid) {
@@ -260,6 +263,16 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
   const model = reply.model || modelId || json.model || "infinall"
   const calls = parsed.calls
   const finish = calls.length ? "tool_calls" : "stop"
+
+  // An answer with nothing in it is not an answer: everywhere above, a
+  // completed reply that said nothing reads as a failed turn (and magpie
+  // retries the group's next member), so say so here where the model and
+  // the run's own status are known.
+  if (!calls.length && !parsed.text.trim()) {
+    const err = new Error(`模型 ${model} 这次没有返回任何内容（run 状态：${reply.status || "未知"}），可以重试或换一个模型`)
+    err.signIn = ""
+    throw err
+  }
 
   const base = {
     id,

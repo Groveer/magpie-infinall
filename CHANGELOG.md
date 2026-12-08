@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.5]
+
+### Fixed
+
+- **`the reply completed with nothing in it and counted no tokens`.** The upstream's
+  event stream sometimes closes before the run's answer — a `: ping`, then the
+  connection ends, while the run itself finishes and records its reply. The plugin
+  took the empty stream as the whole answer and completed the turn with nothing in
+  it and no tokens counted, which magpie reads as a broken turn. Three things changed:
+  - a connection that ends before the run's end is opened again from the last event
+    id already seen (the upstream's own resume cursor), up to three times;
+  - an answer the stream never said is read from the run itself
+    (`GET /chat/api/runs/<id>`, its `content`), which is where it was all along;
+  - an answer that is still empty after both is reported as a failure naming the
+    model and the run's status, instead of a completed reply with nothing in it.
+
 ## [0.2.4]
 
 ### Fixed

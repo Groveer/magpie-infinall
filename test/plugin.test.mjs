@@ -21,6 +21,8 @@ async function runOne(env, which) {
     tokenInBody: !!env.tokenInBody,
     answer: env.answer,
     replay: !!env.replay,
+    silent: !!env.silent,
+    storedAnswer: env.storedAnswer,
     failOnce: env.failOnce ?? [],
   })
   try {
@@ -120,6 +122,23 @@ test("a cookie already spent is answered with the one that replaced it", async (
   assert.equal(got.refreshes, 1, "the spent cookie was not presented again")
 })
 
+test("a run that answers nothing is a failure, not an empty reply", async () => {
+  // a completed reply with nothing in it reads as a broken turn up the
+  // stack, so it is reported as one here, naming the model
+  const got = await runOne({ answer: "" }, "chat")
+  assert.equal(got.status, 502)
+  assert.match(got.text, /没有返回任何内容/)
+  assert.match(got.text, /claude-opus-5-5/)
+})
+
+test("an answer the stream never said is read from the run itself", async () => {
+  // the upstream closes the stream before the run answers, now and then:
+  // answering with nothing reads as a failed turn everywhere above
+  const got = await runOne({ silent: true }, "chat")
+  assert.equal(got.status, 200)
+  assert.match(got.text, /Hello, world!/, "the answer came from the run, not the stream")
+})
+
 test("loader.fetch streams an OpenAI chat completion", async () => {
   const got = await runOne({}, "chat")
   assert.equal(got.status, 200)
@@ -168,6 +187,17 @@ test("a truncated call is retried before any tools reach the client", async () =
   assert.equal(failed.status, 502)
   assert.match(failed.text, /complete tool call after retrying/)
   assert.doesNotMatch(failed.text, /unfinished|```tool_call/)
+})
+
+test("a complete stored tool call replaces a truncated stream", async () => {
+  const path = `${"folder/".repeat(1000)}note.md`
+  const storedAnswer = `\`\`\`tool_call\n${JSON.stringify({ name: "read_file", arguments: { path } })}\n\`\`\``
+  const got = await runOne({ answer: [storedAnswer.slice(0, 5200), "Unexpected retry"], storedAnswer }, "tools")
+  const choices = got.text.split("\n").filter((line) => line.startsWith("data: {"))
+    .map((line) => JSON.parse(line.slice(6)).choices[0])
+  const calls = choices.flatMap((choice) => choice.delta?.tool_calls ?? [])
+  assert.deepEqual(calls.map((call) => JSON.parse(call.function.arguments)), [{ path }])
+  assert.equal(choices.at(-1).finish_reason, "tool_calls")
 })
 
 test("the chat request carries the multipart fields", async () => {

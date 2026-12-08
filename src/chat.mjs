@@ -38,16 +38,21 @@ export function multipart(fields) {
 export function sseEvents(fn, { stop } = {}) {
   let buffer = ""
   let data = []
+  let eventId = ""
   let ended = false
   const flush = () => {
     if (!data.length) return ""
     const payload = data.join("\n")
+    const id = eventId
     data = []
+    eventId = ""
     if (payload === "[DONE]") {
       ended = true
       return "done"
     }
-    fn(payload)
+    // the event's id is the cursor the upstream resumes from, so it is
+    // handed over with the payload
+    fn(payload, id)
     // the run can end before the connection does: the upstream replays a
     // finished run on the same stream, so once stop says so, drop the rest
     if (stop?.(payload)) {
@@ -71,6 +76,10 @@ export function sseEvents(fn, { stop } = {}) {
       }
       const m = line.match(/^data:\s?(.*)$/)
       if (m) data.push(m[1])
+      else {
+        const id = line.match(/^id:\s?(.*)$/)
+        if (id) eventId = id[1]
+      }
     }
     buffer = ended ? "" : buffer.slice(at)
     return ended ? "done" : ""
@@ -89,7 +98,7 @@ export function sseEvents(fn, { stop } = {}) {
 //   { type: "run_end", status }      the run finished
 //   { type: "error", message }       the run failed
 // It resolves { status, text, model } when the stream ends.
-export async function runChat({ access, message, history = [], model, title = "", timeZone = "", signal, fn } = {}) {
+export async function runChat({ access, message, history = [], model, title = "", timeZone = "", signal, fn, incomplete } = {}) {
   const conversationId = `conversation-${randomUUID()}`
   const form = multipart({
     message: String(message ?? ""),
@@ -125,40 +134,18 @@ export async function runChat({ access, message, history = [], model, title = ""
     throw err
   }
 
-  const url = `${BASE}/chat/api/runs/${encodeURIComponent(runId)}/events?after=0`
-  let res
-  const signals = [AbortSignal.timeout(CHAT_TIMEOUT)]
-  if (signal) signals.push(signal)
-  try {
-    // the run may still be starting: a 5xx on the first look is worth one
-    // more, and the body of a discarded answer has to be let go of
-    res = await onceAgain(async () => {
-      const got = await fetch(url, {
-        method: "GET",
-        headers: browserHeaders(url, {
-          Authorization: `Bearer ${access}`,
-          Accept: "text/event-stream",
-        }),
-        redirect: "manual",
-        signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
-      })
-      if (transient(got.status)) await got.body?.cancel?.().catch(() => {})
-      return got
-    })
-  } catch (err) {
-    if (signal?.aborted) throw err
-    throw errorOf(0, "", "读取对话流")
-  }
-  if (!res.ok) {
-    const text = await readLimited(res).catch(() => "")
-    throw errorOf(res.status, text, "读取对话流")
-  }
+  // the events cursor: an id already seen lets a dropped connection pick
+  // up where it stopped instead of replaying the whole run
+  const eventsURL = (after) =>
+    `${BASE}/chat/api/runs/${encodeURIComponent(runId)}/events?after=${encodeURIComponent(after)}`
 
   let status = ""
   let routedModel = ""
   let text = ""
   let failure = ""
-  const onEvent = (payload) => {
+  let lastId = ""
+  const onEvent = (payload, id) => {
+    if (id) lastId = id
     const trimmed = payload.trim()
     if (!trimmed) return
     // a bare string payload is a chunk of the answer: JSON-quoted, so a
@@ -200,33 +187,99 @@ export async function runChat({ access, message, history = [], model, title = ""
     }
   }
 
-  // the upstream replays a run it has already finished: the same events
-  // arrive again after run_end and [DONE], so stop at the run's end rather
-  // than at the end of the connection — reading on doubled every answer
-  const handle = sseEvents(onEvent, { stop: () => !!status })
-  let closed = false
-  const close = () => {
-    if (closed) return
-    closed = true
-    fn?.({ type: "done" })
-  }
-  await readStream(res, (chunk) => {
-    if (handle(chunk) === "done") {
-      close()
-      return "done"
+  // readOnce reads one connection's worth of events from the cursor given,
+  // answering "done" once the run's end was seen and "" when the
+  // connection stopped before it.
+  const readOnce = async (after) => {
+    const url = eventsURL(after)
+    const signals = [AbortSignal.timeout(CHAT_TIMEOUT)]
+    if (signal) signals.push(signal)
+    let res
+    try {
+      // the run may still be starting: a 5xx on the first look is worth
+      // one more, and the body of a discarded answer has to be let go of
+      res = await onceAgain(async () => {
+        const got = await fetch(url, {
+          method: "GET",
+          headers: browserHeaders(url, {
+            Authorization: `Bearer ${access}`,
+            Accept: "text/event-stream",
+          }),
+          redirect: "manual",
+          signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
+        })
+        if (transient(got.status)) await got.body?.cancel?.().catch(() => {})
+        return got
+      })
+    } catch (err) {
+      if (signal?.aborted) throw err
+      throw errorOf(0, "", "读取对话流")
     }
-    return ""
-  })
-  // the stream ended: close whatever the last chunk left pending, so a
-  // [DONE] with no trailing blank line still ends the run
-  if (handle.end() === "done" || status) close()
+    if (!res.ok) {
+      const said = await readLimited(res).catch(() => "")
+      throw errorOf(res.status, said, "读取对话流")
+    }
 
+    // the upstream replays a run it has already finished: the same events
+    // arrive again after run_end and [DONE], so stop at the run's end
+    // rather than at the end of the connection — reading on doubled every
+    // answer
+    const handle = sseEvents(onEvent, { stop: () => Boolean(status) })
+    await readStream(res, (chunk) => (handle(chunk) === "done" ? "done" : ""))
+    if (handle.end() === "done" || status) return "done"
+    return ""
+  }
+
+  // A connection that ends before the run's end says nothing about the
+  // run: it is opened again from the last event seen. The upstream does
+  // this now and then, and a half-read answer is worse than a slow one.
+  let ended = ""
+  for (let attempt = 0; attempt < 3 && !ended; attempt += 1) {
+    if (attempt) await pause(400 * attempt, signal)
+    ended = await readOnce(lastId || "0")
+  }
   if (failure) {
     const err = new Error(failure)
     err.signIn = ""
     throw err
   }
+  fn?.({ type: "done" })
+
+  // A dropped event stream can leave a partial answer even when the
+  // full reply is already stored on the run.
+  if (!text || incomplete?.(text)) {
+    const said = await answerOfRun(access, runId, signal).catch(() => "")
+    if (said && (!text || (said.startsWith(text.trim()) && !incomplete?.(said)))) {
+      text = said
+      fn?.({ type: "text", text: said })
+    }
+  }
+
   return { status: status || "ok", text, model: routedModel }
+}
+
+// pause waits, unless the caller gave up first.
+const pause = (ms, signal) =>
+  new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    signal?.addEventListener?.("abort", () => {
+      clearTimeout(timer)
+      resolve()
+    }, { once: true })
+  })
+
+// answerOfRun reads what a run answered, from the run itself rather than
+// from its stream. A run that is still going answers whatever it has so
+// far, which is what the stream would have said.
+async function answerOfRun(access, runId, signal) {
+  const res = await request(`${BASE}/chat/api/runs/${encodeURIComponent(runId)}`, {
+    method: "GET",
+    key: access,
+    signal,
+  })
+  if (!res.ok) return ""
+  const body = jsonOf(res.text)
+  return String(body?.content ?? body?.data?.content ?? "").trim()
 }
 
 // fetchCatalog reads the models the upstream lists. which is "chat" (the
