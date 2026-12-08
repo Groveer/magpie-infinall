@@ -1,0 +1,82 @@
+// Signing in: an Infinall account is an email and a password.
+//
+// Infinall signs people up with an email + OTP only, but the app's own
+// settings can set a password (POST /auth/set-password), and from then on
+// POST /auth/login {email, password} is a full sign-in: it answers with
+// Set-Cookie: refresh_token=… — the durable credential, the same one the
+// browser holds — and nothing else is needed.
+//
+// Signing in this way is what keeps the browser alone. The plugin gets a
+// session of its own, so it never spends the browser's cookie, and the
+// browser is never signed out underneath the person (a refresh_token is
+// single-use: whoever rotates it first owns it, and everyone else is out).
+
+import { APP_API } from "./base.mjs"
+import { HttpError, isHtml, jsonOf, reasonOf, request, REFRESH_TIMEOUT } from "./http.mjs"
+import { newRefresh } from "./session.mjs"
+
+// normalizeEmail reads what a person types: one address, lowercased, with
+// the whitespace around it taken off.
+export function normalizeEmail(raw) {
+  const email = String(raw ?? "").trim().toLowerCase()
+  if (!email) throw new Error("请填写 Infinall 的登录邮箱")
+  if (email.length > 254) throw new Error("邮箱地址太长，请检查是否粘贴了别的内容")
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("邮箱地址格式不正确")
+  return email
+}
+
+// normalizePassword keeps the password exactly as typed — a leading or
+// trailing space is part of it — so only an empty one is refused.
+export function normalizePassword(raw) {
+  const password = String(raw ?? "")
+  if (!password) {
+    throw new Error("请填写 Infinall 的登录密码（先在 app.infinall.ai 的「设置 → 安全」里设置一个）")
+  }
+  return password
+}
+
+// loginError turns a login answer that isn't a success into an error a
+// person can act on. A 401 or 403 here is a wrong email or password, not
+// an expired sign-in: nothing has been kept yet, so there is nothing to
+// sign out of. The upstream names the case in errorCode.
+function loginError(status, text) {
+  const reason = reasonOf(text)
+  const tail = reason ? `：${reason}` : ""
+  const code = String(jsonOf(text)?.errorCode ?? "").toUpperCase()
+  if (code === "ACCOUNT_LOCKED") {
+    return new HttpError("登录失败，账户已被锁定，请稍后再试（或先在 app.infinall.ai 解锁）", { status })
+  }
+  if (status === 400 || status === 401 || status === 403) {
+    // an HTML 403 is the gateway/WAF refusing the request, not the
+    // password being wrong — say so, or the person retypes a good password
+    if (status === 403 && isHtml(text)) {
+      return new HttpError("登录被上游网关拦截（HTTP 403），可能是访问频率受限，请稍后再试", { status })
+    }
+    return new HttpError(`登录失败，邮箱或密码不正确（HTTP ${status}）${tail}`, { status })
+  }
+  if (status === 404) return new HttpError(`登录失败，登录端点不存在（HTTP 404）${tail}`, { status })
+  if (status === 429) return new HttpError(`登录失败，请求过于频繁（HTTP 429），请稍后再试${tail}`, { status })
+  if (status >= 500) return new HttpError(`登录失败，服务端出错（HTTP ${status}）${tail}`, { status })
+  return new HttpError(`登录失败（HTTP ${status}）${tail}`, { status })
+}
+
+// signIn logs in with the account's own email and password and returns
+// what the answer left: the refresh_token it set (the account, and the
+// caller's to keep) and, when it says so, a live access token.
+export async function signIn({ email, password, signal }) {
+  const res = await request(`${APP_API}/auth/login`, {
+    method: "POST",
+    body: { email, password },
+    timeout: REFRESH_TIMEOUT,
+    signal,
+  })
+  if (!res.ok) throw loginError(res.status, res.text)
+  const refresh = newRefresh(res.headers)
+  if (!refresh) {
+    throw new HttpError("登录成功，但上游没有种下 refresh_token cookie，请稍后重试", { status: 0 })
+  }
+  const body = jsonOf(res.text)
+  const data = body?.data ?? body
+  const access = String(data?.accessToken ?? data?.access_token ?? "").trim()
+  return { refresh, access }
+}

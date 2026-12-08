@@ -15,6 +15,11 @@ export const REFRESH = "mock-refresh-token-abcdefghijklmnopqrstuvwxyz"
 // a refresh_token the mock rejects (a wrong one turns a 401 away)
 export const BAD_REFRESH = "not-the-right-token"
 
+// the account the mock signs in with, and a password it turns away
+export const EMAIL = "test@example.com"
+export const PASSWORD = "correct-horse-battery-staple"
+export const BAD_PASSWORD = "wrong-password"
+
 // the access JWT the mock issues: a real (unsigned, but shaped) token
 // whose exp is far in the future, so a renewal isn't asked for mid-test.
 function makeJwt(secondsFromNow = 900) {
@@ -75,6 +80,29 @@ export async function startMock({ rotated = false } = {}) {
       // the access the plugin sends as Bearer
       const auth = String(req.headers.authorization ?? "")
       const access = auth.startsWith("Bearer ") ? auth.slice(7) : ""
+
+      if (path === "/api/v1/auth/login") {
+        const parsed = (() => {
+          try {
+            return JSON.parse(body)
+          } catch {
+            return {}
+          }
+        })()
+        if (parsed?.email !== EMAIL || parsed?.password !== PASSWORD) {
+          res.writeHead(401, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ success: false, message: "Invalid email or password" }))
+          return
+        }
+        // a login mints a fresh session: the cookie starts at the original
+        current = REFRESH
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Set-Cookie": `refresh_token=${REFRESH}; Path=/; HttpOnly`,
+        })
+        res.end(JSON.stringify({ success: true, data: { email: EMAIL, userId: "user-mock", accessToken: makeJwt() } }))
+        return
+      }
 
       if (path === "/api/v1/auth/refresh") {
         const cookie = String(req.headers.cookie ?? "")
@@ -169,6 +197,9 @@ export async function startMock({ rotated = false } = {}) {
     base,
     refresh: REFRESH,
     badRefresh: BAD_REFRESH,
+    email: EMAIL,
+    password: PASSWORD,
+    badPassword: BAD_PASSWORD,
     requests,
     setRotated(v) {
       rotated = v

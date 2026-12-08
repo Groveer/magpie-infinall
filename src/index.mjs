@@ -1,16 +1,21 @@
 // The Infinall provider for magpie.
 //
-// One account is one refresh_token cookie on app.infinall.ai. There is no
-// OAuth callback to sit and wait for and no per-account path to sign up by
-// hand: a person signs in to Infinall in their browser, copies the
-// refresh_token cookie, and pastes it into magpie's login. The plugin
-// refreshes it into a short-lived access JWT and keeps it renewed as
-// magpie's own auth.refresh does, and speaks for the account through its
-// own translation layer (OpenAI in, Infinall multipart + SSE out).
+// One account is an email and a password, and one sign-in is one
+// refresh_token cookie on app.infinall.ai. There is no OAuth callback to
+// sit and wait for: the plugin posts the email and password to /auth/login
+// itself, keeps the session of its own that comes back, and from then on
+// turns that cookie into a short-lived access JWT and keeps it renewed as
+// magpie's own auth.refresh does. Speaking for the account goes through
+// its own translation layer (OpenAI in, Infinall multipart + SSE out).
+//
+// The plugin logs in on its own rather than reusing the browser's cookie: a
+// refresh_token is single-use, so a plugin that rotated the browser's value
+// would sign the browser out on every request.
 
-import { BASE, NPM, PROVIDER, PROVIDER_NAME, accountOfAuth, metadataOf, normalizeRefresh } from "./base.mjs"
+import { BASE, NPM, PROVIDER, PROVIDER_NAME, accountOfAuth, metadataOf } from "./base.mjs"
 import { jsonOf } from "./http.mjs"
-import { makeSession } from "./session.mjs"
+import { normalizeEmail, normalizePassword, signIn } from "./login.mjs"
+import { jwtExp, makeSession } from "./session.mjs"
 import { fetchCatalog, fetchCredits } from "./chat.mjs"
 import { buildModels } from "./models.mjs"
 import { isChatCompletion, isEmbeddings, translateCompletion } from "./translate.mjs"
@@ -37,14 +42,29 @@ const SCAN_LABEL = "刷新模型列表"
 
 const PROMPTS = [
   {
-    type: "password",
-    key: "refreshToken",
-    message: "refresh_token cookie",
-    messages: { en: "refresh_token cookie" },
-    placeholder: "从浏览器里 app.infinall.ai 的 cookie 复制",
+    type: "text",
+    key: "email",
+    message: "Infinall 邮箱",
+    messages: { en: "Infinall email" },
+    placeholder: "you@example.com",
     validate: (value) => {
       try {
-        normalizeRefresh(value)
+        normalizeEmail(value)
+        return undefined
+      } catch (err) {
+        return err.message
+      }
+    },
+  },
+  {
+    type: "password",
+    key: "password",
+    message: "Infinall 密码",
+    messages: { en: "Infinall password" },
+    placeholder: "在 app.infinall.ai 的「设置 → 安全」里设置的密码",
+    validate: (value) => {
+      try {
+        normalizePassword(value)
         return undefined
       } catch (err) {
         return err.message
@@ -86,22 +106,37 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
       methods: [
         {
           type: "api",
-          label: "refresh_token",
-          labels: { en: "refresh_token" },
-          placeholder: "粘贴浏览器里 app.infinall.ai 的 refresh_token cookie",
+          label: "邮箱密码",
+          labels: { en: "Email & password" },
+          placeholder: "app.infinall.ai 的登录邮箱和密码",
           prompts: PROMPTS,
           authorize: async (inputs = {}, { signal } = {}) => {
-            let refresh
+            let email
+            let password
             try {
-              refresh = normalizeRefresh(inputs.refreshToken ?? inputs.refresh_token ?? inputs.token ?? "")
+              email = normalizeEmail(inputs.email)
+              password = normalizePassword(inputs.password)
             } catch (err) {
               return { type: "failed", error: err.message }
             }
-            // read the token in once: what it gives stands, and the catalog
-            // the account answers says the cookie is good
-            const held = { type: "oauth", refresh, access: "", expires: 0 }
-            const session = makeSession(() => held, { signal })
+            // The login IS the sign-in: it hands back a refresh_token of
+            // this plugin's own, so the browser's session is left alone.
+            // Nothing else is read here — the catalog is a separate call
+            // (the models hook), and a slow or throttled one must not fail
+            // a login whose cookie has already been set.
+            let refresh
             let access
+            try {
+              ;({ refresh, access } = await signIn({ email, password, signal }))
+            } catch (err) {
+              return { type: "failed", error: err.message }
+            }
+            // The login usually hands back a live access too; when it does
+            // not, the session buys one with the cookie. Either way magpie
+            // saves a live sign-in rather than an empty access it has to
+            // renew before the first request.
+            const held = { type: "oauth", refresh, access, expires: jwtExp(access) }
+            const session = makeSession(() => held, { signal })
             let expires
             try {
               const got = await session.now()
@@ -113,20 +148,13 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
             } catch (err) {
               return { type: "failed", error: err.message }
             }
-            // The refresh call IS the sign-in: it spent the pasted cookie
-            // and handed back a live access plus the rotated value. The
-            // catalog is a separate read and must not decide this — a slow
-            // or throttled /chat/api/models would fail the login after the
-            // cookie was already spent, so the user pasting the same value
-            // again gets "expired", which is really a sign-in that stuck.
-            // magpie lists the models through the models hook right after.
             return {
               type: "success",
               refresh,
               access,
               expires,
-              accountId: "infinall",
-              metadata: metadataOf({ accountId: "infinall" }),
+              accountId: email,
+              metadata: metadataOf({ email, accountId: email }),
             }
           },
         },

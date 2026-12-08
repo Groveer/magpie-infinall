@@ -1,7 +1,8 @@
 // Where an account lives and who it is.
 //
 // An Infinall account is one durable credential: the refresh_token cookie
-// app.infinall.ai sets. There is no per-account path (no account id in
+// app.infinall.ai sets when the plugin logs in with the account's email
+// and password (login.mjs). There is no per-account path (no account id in
 // the URL), so one sign-in is one account and magpie keeps one per
 // refresh_token. The API speaks multipart + SSE, not OpenAI, so the
 // plugin ships its own translation layer (translate.mjs) and magpie's
@@ -50,27 +51,6 @@ export function clip(value, max = 80) {
     .replace(/\s+/g, " ")
     .trim()
   return [...text].slice(0, max).join("")
-}
-
-// normalizeRefresh reads what a person pastes: the cookie value, with
-// quotes, a "Bearer " prefix, or a whole "name=value" / Set-Cookie line
-// taken off. It throws why it can't be one.
-export function normalizeRefresh(raw) {
-  let token = String(raw ?? "").trim()
-  if (!token) throw new Error("请粘贴 refresh_token（浏览器里 app.infinall.ai 的 cookie）")
-  token = token.replace(/^["']|["']$/g, "").trim()
-  // a whole Set-Cookie line, "name=value", or a pasted cookie string that
-  // happens to carry several cookies — pull the refresh_token out of it.
-  const m = token.match(/refresh_token\s*=\s*([^;,\s]+)/i)
-  if (m) token = m[1].trim()
-  token = token.replace(/^Bearer\s+/i, "").trim()
-  if (!token) throw new Error("请粘贴 refresh_token（浏览器里 app.infinall.ai 的 cookie）")
-  if (/\s/.test(token)) throw new Error("refresh_token 里不能有空格或换行")
-  if (token.length < 8) throw new Error("refresh_token 太短，请检查是否复制完整")
-  // Infinall's refresh_token is a long opaque value; the ceiling is only
-  // here to catch a whole page of text pasted by mistake.
-  if (token.length > 4096) throw new Error("refresh_token 太长，请检查是否粘贴了别的内容")
-  return token
 }
 
 // refreshCookie is the Cookie header a refresh request sends, carrying the

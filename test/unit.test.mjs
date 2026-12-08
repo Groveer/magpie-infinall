@@ -14,7 +14,7 @@ import {
 import { buildModels, entryOf, normalizeModel } from "../src/models.mjs"
 import { jwtExp, newRefresh } from "../src/session.mjs"
 import { sseEvents } from "../src/chat.mjs"
-import { normalizeRefresh } from "../src/base.mjs"
+import { normalizeEmail, normalizePassword } from "../src/login.mjs"
 import { errorOf } from "../src/http.mjs"
 
 test("errorOf reads an HTML 403 as a gateway block, not a sign-out", () => {
@@ -163,18 +163,14 @@ test("newRefresh reads a rotated cookie off Set-Cookie", () => {
   assert.equal(newRefresh({ getSetCookie: () => [] }), "")
 })
 
-test("normalizeRefresh reads a pasted cookie value", () => {
-  assert.equal(normalizeRefresh("  abcdefghij  "), "abcdefghij")
-  assert.equal(normalizeRefresh('refresh_token=abcdefghij; Path=/'), "abcdefghij")
-  assert.throws(() => normalizeRefresh(""), /refresh_token/)
-  assert.throws(() => normalizeRefresh("short"), /太短/)
-  // a whole cookie string carrying refresh_token among others
-  assert.equal(
-    normalizeRefresh("_ga=GA1.2.1; refresh_token=abcdefghij; theme=dark"),
-    "abcdefghij",
-  )
-  // a long opaque token is accepted (Infinall's is bigger than 512)
-  const long = "a".repeat(600)
-  assert.equal(normalizeRefresh(long), long)
-  assert.throws(() => normalizeRefresh("a".repeat(5000)), /太长/)
+test("normalizeEmail reads the address a person types", () => {
+  assert.equal(normalizeEmail("  Some.One@Example.COM "), "some.one@example.com")
+  assert.throws(() => normalizeEmail(""), /邮箱/)
+  assert.throws(() => normalizeEmail("not-an-email"), /格式/)
+  assert.throws(() => normalizeEmail(`${"a".repeat(250)}@example.com`), /太长/)
+})
+
+test("normalizePassword keeps the password exactly as typed", () => {
+  assert.equal(normalizePassword("  spaced  "), "  spaced  ")
+  assert.throws(() => normalizePassword(""), /密码/)
 })

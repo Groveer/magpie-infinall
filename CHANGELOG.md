@@ -4,6 +4,34 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0]
+
+### Changed — breaking
+
+- **The plugin signs in with an email and a password instead of a pasted
+  `refresh_token`.** Pasting the cookie was a dead end: a `refresh_token`
+  is single-use and rotates on every refresh, so the plugin rotating the
+  browser's value signed the browser out on the very first request — and
+  every re-paste cost another browser login. The plugin now posts the
+  account's email and password to `POST /api/v1/auth/login` itself, keeps
+  the cookie that login sets (a session of its own), and rotates only
+  that. The browser session is never touched.
+- Upgrading: remove and re-add the Infinall account, and enter the
+  account's email and password. A password must exist on the account first
+  (Infinall's signup is email + OTP only) — set one once under
+  **Settings → Security**.
+
+### Added
+
+- `src/login.mjs`: `signIn` (the login call), plus `normalizeEmail` /
+  `normalizePassword` for the two prompts. A wrong email or password reads
+  as such (HTTP 401/403/400) rather than as an expired sign-in, and a
+  gateway HTML 403 still reads as a network block.
+
+### Removed
+
+- `normalizeRefresh` from `src/base.mjs`: nothing pastes a cookie any more.
+
 ## [0.1.4]
 
 ### Fixed

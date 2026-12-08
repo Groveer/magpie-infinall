@@ -23,6 +23,8 @@ async function runOne(env, which) {
       INFINALL_BASE: mock.base,
       INFINALL_CREDITS_BASE: mock.base,
       INFINALL_REFRESH: env.refresh ?? mock.refresh,
+      INFINALL_EMAIL: env.email ?? mock.email,
+      INFINALL_PASSWORD: env.password ?? mock.password,
       INFINALL_ROTATED: env.rotated ? "1" : "",
       INFINALL_IMAGE: env.image ? "1" : "",
     }
@@ -54,23 +56,24 @@ test("the plugin loads, signs in and lists models", async () => {
   assert.equal(got.models["claude-opus-5-5"].api.npm, "@ai-sdk/openai-compatible")
 })
 
-test("signing in spends the cookie on the refresh call alone", async () => {
-  // The pasted cookie is single-use: the refresh call that signs in spends
-  // it and hands back the rotated value. Any other read in the login path
-  // could fail after that, and the user re-pasting the same (now dead)
-  // value would be told it expired. So authorize must make exactly one
-  // upstream read — the refresh — and leave the catalog to the models hook.
+test("signing in logs in and leaves the catalog to the models hook", async () => {
+  // A sign-in is the login alone: it mints a cookie and an access of this
+  // plugin's own. Any other read in the login path could fail after the
+  // cookie is set, and the person would be told the sign-in failed when it
+  // stuck. So authorize makes exactly one upstream read and leaves the
+  // catalog to the models hook.
   const got = await runOne({}, "authorize-only")
   assert.equal(got.authorize, "success", got.authorizeError)
-  assert.ok(got.refresh, "the rotated cookie is handed back for magpie to save")
-  assert.ok(got.paths.includes("/api/v1/auth/refresh"), got.paths.join(", "))
+  assert.ok(got.refresh, "the cookie is handed back for magpie to save")
+  assert.ok(got.paths.includes("/api/v1/auth/login"), got.paths.join(", "))
+  assert.ok(!got.paths.includes("/api/v1/auth/refresh"), `the login's own access went unused: ${got.paths.join(", ")}`)
   assert.ok(!got.paths.includes("/api/v1/chat/api/models"), `login read the catalog: ${got.paths.join(", ")}`)
 })
 
-test("a bad refresh_token fails to authorize", async () => {
-  const got = await runOne({ refresh: "not-the-right-token" }, "load")
+test("a wrong password fails to authorize", async () => {
+  const got = await runOne({ password: "wrong-password" }, "load")
   assert.equal(got.authorize, "failed")
-  assert.match(got.authorizeError, /被拒绝|无效|refresh/)
+  assert.match(got.authorizeError, /邮箱或密码/)
 })
 
 test("a rotated refresh_token is kept on renewal", async () => {

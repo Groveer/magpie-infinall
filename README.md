@@ -1,8 +1,10 @@
 # magpie-infinall
 
-An Infinall provider plugin for magpie: bring your Infinall (app.infinall.ai) models into magpie with one `refresh_token`.
+An Infinall provider plugin for magpie: bring your Infinall (app.infinall.ai) models into magpie with an email and a password.
 
-Infinall signs in with no password — an email plus an OTP once, then a durable `refresh_token` cookie on `app.infinall.ai`. There is no OAuth callback to sit and wait for and no per-account path to sign up by hand. So the plugin takes the cookie you already have: sign in to Infinall in your browser, copy the `refresh_token` cookie, paste it into magpie's login. The plugin refreshes it into a short-lived access JWT, keeps it renewed as magpie's own `auth.refresh` does, and speaks for the account through its own translation layer (OpenAI in, Infinall's multipart + SSE out).
+The plugin signs in to Infinall itself (`POST /api/v1/auth/login`) and keeps the `refresh_token` cookie that comes back as its own durable credential: it turns it into a short-lived access JWT, keeps it renewed as magpie's own `auth.refresh` does, and speaks for the account through its own translation layer (OpenAI in, Infinall's multipart + SSE out).
+
+It deliberately does **not** reuse the cookie your browser holds. A `refresh_token` is single-use and rotates on every refresh, so two holders of one cookie sign each other out — the plugin rotating the browser's value logs the browser out on the first request. Logging in on its own gives the plugin a session of its own and leaves yours alone.
 
 ## Install
 
@@ -14,14 +16,14 @@ magpie reads the plugin's `magpie` manifest in `package.json` and lists "Infinal
 
 ## Sign in
 
-1. Open `https://app.infinall.ai/` in your browser and sign in.
-2. Open DevTools → Application (Chrome) or Storage (Firefox) → Cookies → `https://app.infinall.ai`.
-3. Copy the value of the cookie named **`refresh_token`** (the whole value).
-4. In magpie, choose the Infinall provider and paste it where the login asks for the `refresh_token`.
+1. Set a password on your Infinall account, once: open `https://app.infinall.ai/`, go to **设置 → 安全 (Settings → Security)** and set a new password. Infinall's signup is email + OTP only, so an account may not have one yet; the login the plugin uses needs it.
+2. In magpie, choose the **Infinall** provider and enter that email and password.
 
-That's the whole credential. The plugin proves it works by reading the catalog with the access it gave, and magpie keeps the account as its own sign-in — renewed before the access runs out, and marked for a fresh paste if Infinall turns it away.
+That's the whole credential. The plugin logs in, keeps the cookie the login sets, and renews it on its own clock; your browser session is not touched, and signing in from magpie does not sign your browser out.
 
-The `refresh_token` is the account's key: anyone holding it signs in as the account, no password and no second factor. Treat it like a password — paste it only into magpie, and sign the browser out of Infinall (or rotate the cookie) if it leaks. Signing out of Infinall invalidates the cookie and the account will need a fresh paste.
+The password is kept in magpie's own credential store (the same place an API key would be) and is only ever sent to `app.infinall.ai/api/v1/auth/login`. Signing the account out of every session in Infinall, or changing the password, ends the plugin's session too — enter the new password in magpie to sign in again.
+
+If you would rather not give the plugin your password, Infinall also accepts an email + OTP sign-in; that flow is not implemented here (magpie has no step to ask for a code mid-login), so the email + password is what this plugin offers.
 
 ## What you get
 
@@ -41,7 +43,7 @@ Infinall's chat upstream has no native tool channel and no system role, so the t
 
 ## What magpie sees
 
-magpie keeps one account per `refresh_token`. Each sign-in is an OpenAI-compatible provider whose models point at the account's own translation layer, so magpie's request layer sends OpenAI shapes and the plugin translates. The usage card shows the account's credit; the card's own button re-reads the catalog.
+magpie keeps one account per sign-in, labelled with the account's email. Each sign-in is an OpenAI-compatible provider whose models point at the account's own translation layer, so magpie's request layer sends OpenAI shapes and the plugin translates. The usage card shows the account's credit; the card's own button re-reads the catalog.
 
 ## Configuration
 
@@ -57,7 +59,7 @@ The plugin reads its options from magpie's provider settings:
 npm test
 ```
 
-The tests run the plugin against a local mock of Infinall's upstream (a loopback server that answers `/auth/refresh`, the catalogs, and a two-step chat), so no network and no real account is touched. The plugin reads `INFINALL_BASE` / `INFINALL_CREDITS_BASE` off the environment before its constants are read, which is how the tests point it at the mock.
+The tests run the plugin against a local mock of Infinall's upstream (a loopback server that answers `/auth/login`, `/auth/refresh`, the catalogs, and a two-step chat), so no network and no real account is touched. The plugin reads `INFINALL_BASE` / `INFINALL_CREDITS_BASE` off the environment before its constants are read, which is how the tests point it at the mock.
 
 ## License
 

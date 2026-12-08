@@ -1,13 +1,13 @@
 // The account's tokens: a short-lived access JWT the plugin keeps in
 // memory, and a durable refresh_token cookie it does not own.
 //
-// Infinall signs in with no password: an email plus an OTP once, then a
-// refresh_token cookie on app.infinall.ai. POST /auth/refresh with that
-// cookie gives { data: { accessToken } } — a JWT the plugin sends as
-// Bearer on every chat request. The refresh endpoint may rotate the
-// cookie (a fresh refresh_token in Set-Cookie); the plugin keeps the new
-// one if it sees it, and otherwise keeps the one it had — either way the
-// account is the cookie, and losing it signs the account out.
+// Infinall's sign-in is an email and a password (login.mjs); what comes
+// back is a refresh_token cookie on app.infinall.ai. POST /auth/refresh
+// with that cookie gives { data: { accessToken } } — a JWT the plugin
+// sends as Bearer on every chat request. The refresh endpoint may rotate
+// the cookie (a fresh refresh_token in Set-Cookie); the plugin keeps the
+// new one if it sees it, and otherwise keeps the one it had — either way
+// the account is the cookie, and losing it signs the account out.
 //
 // magpie's own auth.refresh renews the sign-in before it is due; this
 // module is the same call, made on demand (an access that turns 401) so

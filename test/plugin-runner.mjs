@@ -5,6 +5,8 @@ import process from "node:process"
 
 const which = process.argv[2]
 const refresh = process.env.INFINALL_REFRESH
+const email = process.env.INFINALL_EMAIL
+const password = process.env.INFINALL_PASSWORD
 const { InfinallPlugin } = await import("../src/index.mjs")
 
 const plugin = await InfinallPlugin({}, {})
@@ -20,7 +22,7 @@ try {
   if (which === "load") {
     const cfg = {}
     await plugin.config(cfg)
-    const res = await plugin.auth.methods[0].authorize({ refreshToken: refresh }, {})
+    const res = await plugin.auth.methods[0].authorize({ email, password }, {})
     const out = {
       provider: plugin.provider.id,
       name: cfg.provider.infinall.name,
@@ -29,15 +31,16 @@ try {
       ...(res.type === "failed" ? { authorizeError: res.error } : { access: res.access, expires: res.expires }),
     }
     if (res.type === "success") {
-      const auth = { type: "oauth", refresh, access: res.access, expires: res.expires }
+      const auth = { type: "oauth", refresh: res.refresh, access: res.access, expires: res.expires }
       out.models = await plugin.provider.models({ id: "infinall" }, { auth })
     }
     process.stdout.write(JSON.stringify(out) + "\n")
   } else if (which === "authorize-only") {
-    // the sign-in alone, then the mock's request log: the pasted cookie is
-    // spent by the refresh call, so the login must not depend on any other
-    // read (a slow catalog would fail the login with the cookie already gone).
-    const res = await plugin.auth.methods[0].authorize({ refreshToken: refresh }, {})
+    // the sign-in alone, then the mock's request log: the login sets a
+    // cookie and the refresh turns it into an access, so the login must
+    // not depend on any other read (a slow catalog would fail the login
+    // with the cookie already set).
+    const res = await plugin.auth.methods[0].authorize({ email, password }, {})
     const log = await (await fetch(`${process.env.INFINALL_BASE}/__log`)).json()
     process.stdout.write(
       JSON.stringify({
