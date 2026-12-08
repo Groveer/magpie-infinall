@@ -74,8 +74,15 @@ try {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: "claude-opus-5-5", messages: [{ role: "user", content: "hi" }], stream: true }),
     })
-    const text = await res.text()
-    process.stdout.write(JSON.stringify({ status: res.status, text }) + "\n")
+    // a stream that breaks mid-answer throws here, as it does for magpie
+    let text = ""
+    let error = ""
+    try {
+      text = await res.text()
+    } catch (err) {
+      error = err?.message ?? String(err)
+    }
+    process.stdout.write(JSON.stringify({ status: res.status, text, error }) + "\n")
   } else if (which === "tools") {
     // one tool offered, streamed: the fenced call the model writes has to
     // come back as an OpenAI tool_call delta, not as answer text

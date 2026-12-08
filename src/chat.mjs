@@ -234,7 +234,7 @@ export async function runChat({ access, message, history = [], model, title = ""
   // run: it is opened again from the last event seen. The upstream does
   // this now and then, and a half-read answer is worse than a slow one.
   let ended = ""
-  for (let attempt = 0; attempt < 3 && !ended; attempt += 1) {
+  for (let attempt = 0; attempt < 4 && !ended; attempt += 1) {
     if (attempt) await pause(400 * attempt, signal)
     ended = await readOnce(lastId || "0")
   }
@@ -250,11 +250,12 @@ export async function runChat({ access, message, history = [], model, title = ""
   // record knows what it answered: read it there rather than hand the
   // caller an empty reply, which reads as a failed turn everywhere above.
   if (!text) {
-    const said = await answerOfRun(access, runId, signal).catch(() => "")
-    if (said) {
-      text = said
-      fn?.({ type: "text", text: said })
+    const got = await answerOfRun(access, runId, signal).catch(() => ({ content: "", status: "" }))
+    if (got.content) {
+      text = got.content
+      fn?.({ type: "text", text: got.content })
     }
+    if (!status && got.status) status = got.status
   }
 
   return { status: status || "ok", text, model: routedModel }
@@ -270,18 +271,40 @@ const pause = (ms, signal) =>
     }, { once: true })
   })
 
-// answerOfRun reads what a run answered, from the run itself rather than
-// from its stream. A run that is still going answers whatever it has so
-// far, which is what the stream would have said.
-async function answerOfRun(access, runId, signal) {
-  const res = await request(`${BASE}/chat/api/runs/${encodeURIComponent(runId)}`, {
-    method: "GET",
-    key: access,
-    signal,
-  })
-  if (!res.ok) return ""
-  const body = jsonOf(res.text)
-  return String(body?.content ?? body?.data?.content ?? "").trim()
+// ANSWER_WAIT_MS is how long a run that said nothing on its stream is
+// waited on before its record is taken as final. A long answer takes a
+// minute or more to write; giving up early is what made a good answer look
+// like none at all.
+const ANSWER_WAIT_MS = 120_000
+
+// answerOfRun waits for the run to finish and reads what it answered, from
+// the run itself rather than from its stream. A run still going is waited
+// on, not read as empty: the record ends up holding what the stream would
+// have said.
+async function answerOfRun(access, runId, signal, wait = ANSWER_WAIT_MS) {
+  const deadline = Date.now() + wait
+  let said = ""
+  for (;;) {
+    let state = ""
+    try {
+      const res = await request(`${BASE}/chat/api/runs/${encodeURIComponent(runId)}`, {
+        method: "GET",
+        key: access,
+        signal,
+      })
+      if (res.ok) {
+        const body = jsonOf(res.text)
+        said = String(body?.content ?? body?.data?.content ?? "")
+        state = String(body?.status ?? "")
+        if (said) return { content: said, status: state }
+        if (state === "done" || state === "error" || state === "failed") return { content: "", status: state }
+      }
+    } catch (err) {
+      if (signal?.aborted) return { content: said, status: "" }
+    }
+    if (Date.now() >= deadline) return { content: said, status: "" }
+    await pause(1500, signal)
+  }
 }
 
 // fetchCatalog reads the models the upstream lists. which is "chat" (the

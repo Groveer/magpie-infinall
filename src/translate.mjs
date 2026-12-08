@@ -13,11 +13,11 @@
 // the infinall-bridge uses). The preamble is folded into the message and
 // stripped from the answer.
 //
-// The answer is streamed to magpie only once the upstream run has ended:
-// the text has to be read in full to run the tool-call shim over it, so
-// the OpenAI stream is assembled after the fact. A chat without tools
-// shows nothing until the run finishes — that is a trade-off of the
-// in-band tool channel, not a bug.
+// The answer is streamed to magpie as it arrives: text goes out with the
+// run's own events, holding back only a ```tool_call fence, which is not
+// text but a call and is delivered as one when it closes. An answer that
+// is a long document would otherwise appear all at once, a minute later,
+// and read as no answer at all.
 //
 // The system message and the tool preamble are folded into the message
 // that is sent, never into the history: OpenAI resends the system prompt
@@ -266,14 +266,154 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
   const { message, history, title } = splitMessages(json.messages ?? [], toolPreamble)
 
   const id = `chatcmpl-${randomUUID().replace(/-/g, "").slice(0, 24)}`
-  const created = Math.floor(Date.now() / 1000)
-  const encoder = new TextEncoder()
-
-  let text = ""
   let routed = ""
   let status = ""
+  let text = ""
 
-  await runChat({
+  const model = () => routed || modelId || json.model || "infinall"
+  const chunkLine = (delta, finish = "") =>
+    `data: ${JSON.stringify(streamChunk(id, model(), { delta, finish }))}\n\n`
+  const emptyAnswer = () => {
+    const err = new Error(
+      `模型 ${model()} 这次没有返回任何内容（run 状态：${status || "未知"}），可以重试或换一个模型`,
+    )
+    err.signIn = ""
+    return err
+  }
+
+  // The stream handed to the client, written to as the answer arrives. An
+  // answer held back until the run ended took over a minute to appear on a
+  // long reply, and read as no answer at all.
+  const encoder = new TextEncoder()
+  let controller = null
+  let closed = false
+  const out = new ReadableStream({
+    start(c) {
+      controller = c
+    },
+  })
+  const write = (delta, finish = "") => {
+    if (!controller || closed) return
+    controller.enqueue(encoder.encode(chunkLine(delta, finish)))
+  }
+  const endOut = () => {
+    if (!controller || closed) return
+    closed = true
+    controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+    controller.close()
+  }
+  const failOut = (err) => {
+    if (!controller || closed) return
+    closed = true
+    controller.error(err)
+  }
+  // the client's first chunk says who is answering, before anything else
+  write({ role: "assistant", content: "" })
+
+  // A ```tool_call fence is not text: it is the call itself, so it is held
+  // back while it arrives and delivered as a tool_call delta once it
+  // closes. Only that marker is special — any other fence (html, svg,
+  // bash) streams through as text, which matters for an answer that is
+  // mostly one, and for one that is a long document.
+  const MARKER = "```tool_call"
+  let pending = ""
+  let inFence = false
+  let fenceText = ""
+  let callIndex = 0
+
+  const sendCalls = (calls) => {
+    for (const call of openaiToolCalls(calls)) {
+      write({
+        tool_calls: [
+          {
+            index: callIndex,
+            id: call.id,
+            type: "function",
+            function: call.function,
+          },
+        ],
+      })
+      callIndex += 1
+    }
+  }
+  // the upstream says a few characters at a time: they are gathered into
+  // a chunk worth sending rather than one event per two characters
+  const FLUSH_AT = 60
+  let outBuf = ""
+  const flushText = () => {
+    if (!outBuf) return
+    write({ content: outBuf })
+    outBuf = ""
+  }
+  const emitText = (said) => {
+    if (!said) return
+    outBuf += said
+    if (outBuf.length >= FLUSH_AT) flushText()
+  }
+
+  // drain lets out of the tail whatever is settled, holding back only what
+  // could still turn out to be the fence marker — and, inside a fence,
+  // everything until it closes.
+  const drain = (last = false) => {
+    for (;;) {
+      if (inFence) {
+        const at = pending.indexOf("```")
+        if (at < 0) {
+          fenceText += pending
+          pending = ""
+          return
+        }
+        fenceText += pending.slice(0, at)
+        pending = pending.slice(at + 3)
+        inFence = false
+        const source = `${MARKER}\n${fenceText}\n\`\`\``
+        const parsed = parseToolCalls(source, toolNames)
+        if (parsed.calls.length) sendCalls(parsed.calls)
+        else emitText(source)
+        fenceText = ""
+        continue
+      }
+      const at = pending.indexOf("```")
+      if (at < 0) {
+        let cut = pending.length
+        if (!last) {
+          // a tail that is a prefix of the marker may still become one
+          for (let k = Math.min(pending.length, MARKER.length); k > 0; k -= 1) {
+            if (MARKER.startsWith(pending.slice(pending.length - k))) {
+              cut = pending.length - k
+              break
+            }
+          }
+        }
+        emitText(pending.slice(0, cut))
+        pending = pending.slice(cut)
+        return
+      }
+      emitText(pending.slice(0, at))
+      pending = pending.slice(at)
+      if (pending.length < MARKER.length) {
+        if (MARKER.startsWith(pending)) return
+        emitText(pending.slice(0, 3))
+        pending = pending.slice(3)
+        continue
+      }
+      if (pending.startsWith(MARKER)) {
+        inFence = true
+        pending = pending.slice(MARKER.length)
+        continue
+      }
+      emitText(pending.slice(0, 3))
+      pending = pending.slice(3)
+    }
+  }
+
+  let said = false
+  let firstSeen
+  const seen = new Promise((resolve) => {
+    firstSeen = resolve
+  })
+
+  const task = runChat({
     access,
     message,
     history,
@@ -282,82 +422,112 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
     timeZone: "",
     signal,
     fn: (event) => {
-      if (event.type === "text") text += event.text
-      else if (event.type === "model") routed = event.model
-      else if (event.type === "run_end") status = event.status
+      // the run's first word turns it into a stream: the client is handed
+      // a body at once instead of after the answer, which on a long reply
+      // is a minute later and reads as nothing at all
+      if (!said) {
+        said = true
+        firstSeen()
+      }
+      if (event.type === "text") {
+        text += event.text
+        if (wantStream) {
+          pending += event.text
+          drain()
+        }
+      } else if (event.type === "model") {
+        routed = event.model
+      } else if (event.type === "run_end") {
+        status = event.status
+      }
     },
   })
 
-  const model = routed || modelId || json.model || "infinall"
-  const parsed = parseToolCalls(text, toolNames)
-  const calls = parsed.calls
-  const finish = calls.length ? "tool_calls" : "stop"
+  // a run that ended before it said anything: finish here, where a failure
+  // is still a status the caller can act on rather than a broken stream
+  const early = await Promise.race([
+    seen.then(() => "first"),
+    task.then(
+      () => "end",
+      () => "end",
+    ),
+  ])
 
-  // An answer with nothing in it is not an answer: everywhere above, a
-  // completed reply that said nothing reads as a failed turn (and magpie
-  // retries the group's next member), so say so here where the model and
-  // the run's own status are known.
-  if (!calls.length && !parsed.text.trim()) {
-    const err = new Error(`模型 ${model} 这次没有返回任何内容（run 状态：${status || "未知"}），可以重试或换一个模型`)
-    err.signIn = ""
-    throw err
-  }
+  if (early === "end") {
+    await task // a failure here belongs to the caller, not to the stream
+    const parsed = parseToolCalls(text, toolNames)
+    if (!parsed.calls.length && !parsed.text.trim()) throw emptyAnswer()
 
-  const base = {
-    id,
-    created,
-    model,
-    provider: PROVIDER,
-  }
-
-  if (!wantStream) {
-    const message_out = {
-      role: "assistant",
-      content: parsed.text,
-      ...(calls.length ? { tool_calls: openaiToolCalls(calls) } : {}),
+    if (!wantStream) {
+      return new Response(
+        JSON.stringify({
+          id,
+          object: "chat.completion",
+          created: Math.floor(Date.now() / 1000),
+          model: model(),
+          provider: PROVIDER,
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: parsed.text,
+                ...(parsed.calls.length ? { tool_calls: openaiToolCalls(parsed.calls) } : {}),
+              },
+              finish_reason: parsed.calls.length ? "tool_calls" : "stop",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )
     }
-    return new Response(
-      JSON.stringify({
-        ...base,
-        object: "chat.completion",
-        choices: [{ index: 0, message: message_out, finish_reason: finish }],
-      }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
-    )
-  }
 
-  const chunks = []
-  const push = (delta, finishReason = "") => {
-    const chunk = streamChunk(id, model, { delta, finish: finishReason })
-    chunks.push(`data: ${JSON.stringify(chunk)}\n\n`)
-  }
-  push({ role: "assistant", content: "" })
-  // the answer half of the split: a tool_call block is delivered as a
-  // tool_call delta, so it must not also be streamed as text
-  for (const c of parsed.text.match(/[\s\S]{1,512}/g) ?? []) {
-    push({ content: c })
-  }
-  if (calls.length) {
-    const oc = openaiToolCalls(calls)
-    // every call needs its own index: a shared index makes the SDK fold
-    // them into one
-    oc.forEach((call, i) => {
-      push({
-        tool_calls: [
-          {
-            index: i,
-            id: call.id,
-            type: "function",
-            function: { name: call.function.name, arguments: call.function.arguments },
-          },
-        ],
-      })
+    const lines = [chunkLine({ role: "assistant", content: "" })]
+    for (const part of parsed.text.match(/[\s\S]{1,512}/g) ?? []) {
+      lines.push(chunkLine({ content: part }))
+    }
+    openaiToolCalls(parsed.calls).forEach((call, i) => {
+      lines.push(
+        chunkLine({
+          tool_calls: [{ index: i, id: call.id, type: "function", function: call.function }],
+        }),
+      )
+    })
+    lines.push(chunkLine({}, parsed.calls.length ? "tool_calls" : "stop"))
+    lines.push("data: [DONE]\n\n")
+    return new Response(lines.join(""), {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      },
     })
   }
-  push({}, finish)
-  chunks.push("data: [DONE]\n\n")
 
-  return new Response(chunks.join(""), {
+  // the answer is on its way: finish the stream as the run ends
+  task.then(
+    () => {
+      drain(true)
+      flushText()
+      // whatever the run calls that no fence delivered already (a bare
+      // JSON answer, or a fence the stream closed on) belongs here
+      const parsed = parseToolCalls(text, toolNames)
+      // a reply with nothing in it is not an answer; the stream cannot be
+      // given a status any more, so it is broken rather than completed
+      // empty, which every layer above reads as a failed turn
+      if (!parsed.calls.length && !parsed.text.trim()) {
+        failOut(emptyAnswer())
+        return
+      }
+      if (parsed.calls.length > callIndex) sendCalls(parsed.calls.slice(callIndex))
+      write({}, callIndex ? "tool_calls" : "stop")
+      endOut()
+    },
+    (err) => failOut(err),
+  )
+
+  return new Response(out, {
     status: 200,
     headers: {
       "Content-Type": "text/event-stream; charset=utf-8",
@@ -366,4 +536,3 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
     },
   })
 }
-
