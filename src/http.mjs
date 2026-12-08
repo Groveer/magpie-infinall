@@ -64,6 +64,24 @@ export async function readLimited(res, limit = BODY_LIMIT) {
   return text.slice(0, limit)
 }
 
+// transient says a status is worth asking about once more: the upstream
+// answers 5xx now and then on a request that is perfectly fine, and a paid
+// call should not fail on the first one.
+export const transient = (status) => status >= 500 && status <= 599
+
+// onceAgain asks a second time when the first answer was a 5xx. attempt
+// answers something with a status (a request's result, or a Response), and
+// a second 5xx is handed back as-is.
+export async function onceAgain(attempt, { tries = 2, wait = 400 } = {}) {
+  let answer
+  for (let i = 0; i < tries; i++) {
+    if (i) await new Promise((ok) => setTimeout(ok, wait * i))
+    answer = await attempt(i)
+    if (!transient(answer?.status)) return answer
+  }
+  return answer
+}
+
 // readStream reads a streaming response body all the way through, handing
 // each text chunk to fn. A streaming chat's body is the answer, so it is
 // not bounded the way a catalog's is. fn returns "done" to end the read

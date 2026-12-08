@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4]
+
+### Fixed
+
+- **The sign-in lapsed on its own every few minutes.** A request kept using the access
+  this session had cached even after magpie renewed the account on its own clock, and a
+  renewed access replaces the one before it. The newer of the two is used now, whichever
+  side minted it.
+- **A spent refresh_token was presented a second time.** magpie hands every hook a fresh
+  `getAuth` closure, so a rotation made while serving one request was invisible to the
+  renewal that came next: magpie presented the already-spent cookie, got a 401, and
+  marked the account signed out while the live cookie sat in memory. A cookie this
+  process has spent is now answered with the one that replaced it, whoever asks. The
+  memory is bounded (8 entries) and lives as long as magpie's process.
+
+### Changed
+
+- **A 5xx is asked about once more** — model list, credits, chat start and the run's
+  event stream — with a short pause in between. The upstream answers 500 now and then on
+  a healthy request, and a paid turn should not fail on the first one. A 4xx is never
+  asked again.
+
 ## [0.2.3]
 
 ### Changed

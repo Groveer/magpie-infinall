@@ -51,7 +51,16 @@ export function chatEvents(text, { routed } = {}) {
 
 // startMock brings up a mock server and returns the handles tests use.
 // stopMock shuts it down.
-export async function startMock({ rotated = false, tokenInBody = false, answer = "Hello, world!", replay = false } = {}) {
+export async function startMock({
+  rotated = false,
+  tokenInBody = false,
+  answer = "Hello, world!",
+  replay = false,
+  failOnce = [],
+} = {}) {
+  // paths that answer a 500 on the first look only: the upstream does that
+  // now and then, and the plugin asks again
+  const broken = new Set(failOnce)
   const requests = []
   // which cookie the refresh endpoint takes next: the original, then, once
   // rotated, the rotated value on every later call (so a session that
@@ -73,6 +82,12 @@ export async function startMock({ rotated = false, tokenInBody = false, answer =
       const url = new URL(req.url, "http://localhost")
       const path = url.pathname
       requests.push({ method: req.method, path, body, headers: req.headers })
+
+      if (broken.delete(path)) {
+        res.writeHead(500, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: { message: "temporarily unavailable" } }))
+        return
+      }
 
       // the access the plugin sends as Bearer
       const auth = String(req.headers.authorization ?? "")

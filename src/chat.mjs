@@ -9,7 +9,7 @@
 
 import { randomUUID } from "node:crypto"
 import { BASE, CREDITS, modelsURL } from "./base.mjs"
-import { CHAT_TIMEOUT, browserHeaders, errorOf, jsonOf, reasonOf, readLimited, readStream, request } from "./http.mjs"
+import { CHAT_TIMEOUT, browserHeaders, errorOf, jsonOf, onceAgain, reasonOf, readLimited, readStream, request, transient } from "./http.mjs"
 
 // multipart builds a multipart/form-data body and its Content-Type. Every
 // field is sent as text, as the SPA sends them.
@@ -104,14 +104,18 @@ export async function runChat({ access, message, history = [], model, title = ""
     time_zone: String(timeZone ?? ""),
   })
 
-  const started = await request(`${BASE}/chat/api/chat`, {
-    method: "POST",
-    key: access,
-    headers: { "Content-Type": form.contentType },
-    body: form.body,
-    timeout: CHAT_TIMEOUT,
-    signal,
-  })
+  // a 5xx here is the upstream failing to start the run, not a run: asking
+  // again costs nothing, while refusing the answer costs the whole turn
+  const started = await onceAgain(() =>
+    request(`${BASE}/chat/api/chat`, {
+      method: "POST",
+      key: access,
+      headers: { "Content-Type": form.contentType },
+      body: form.body,
+      timeout: CHAT_TIMEOUT,
+      signal,
+    }),
+  )
   if (!started.ok) throw errorOf(started.status, started.text, "开始对话")
 
   const body = jsonOf(started.text)
@@ -126,14 +130,20 @@ export async function runChat({ access, message, history = [], model, title = ""
   const signals = [AbortSignal.timeout(CHAT_TIMEOUT)]
   if (signal) signals.push(signal)
   try {
-    res = await fetch(url, {
-      method: "GET",
-      headers: browserHeaders(url, {
-        Authorization: `Bearer ${access}`,
-        Accept: "text/event-stream",
-      }),
-      redirect: "manual",
-      signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
+    // the run may still be starting: a 5xx on the first look is worth one
+    // more, and the body of a discarded answer has to be let go of
+    res = await onceAgain(async () => {
+      const got = await fetch(url, {
+        method: "GET",
+        headers: browserHeaders(url, {
+          Authorization: `Bearer ${access}`,
+          Accept: "text/event-stream",
+        }),
+        redirect: "manual",
+        signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
+      })
+      if (transient(got.status)) await got.body?.cancel?.().catch(() => {})
+      return got
     })
   } catch (err) {
     if (signal?.aborted) throw err
@@ -223,11 +233,13 @@ export async function runChat({ access, message, history = [], model, title = ""
 // default) or "image"; each answers a list under data.
 export async function fetchCatalog({ access, which = "chat", signal } = {}) {
   const url = modelsURL(which)
-  const res = await request(url, {
-    method: "GET",
-    key: access,
-    signal,
-  })
+  const res = await onceAgain(() =>
+    request(url, {
+      method: "GET",
+      key: access,
+      signal,
+    }),
+  )
   if (!res.ok) throw errorOf(res.status, res.text, "读取模型列表")
   const body = jsonOf(res.text)
   // the catalog is keyed by kind: chat lists under models, image under image
@@ -244,11 +256,13 @@ export async function fetchCatalog({ access, which = "chat", signal } = {}) {
 // failure, and is reported as a message rather than thrown.
 export async function fetchCredits({ access, signal } = {}) {
   try {
-    const res = await request(`${CREDITS}/api/v1/credits/balance`, {
-      method: "GET",
-      key: access,
-      signal,
-    })
+    const res = await onceAgain(() =>
+      request(`${CREDITS}/api/v1/credits/balance`, {
+        method: "GET",
+        key: access,
+        signal,
+      }),
+    )
     if (!res.ok) return { error: reasonOf(res.text) || `HTTP ${res.status}` }
     const body = jsonOf(res.text)
     const data = body?.data ?? body ?? {}

@@ -115,6 +115,24 @@ try {
     const log = await (await fetch(`${process.env.INFINALL_BASE}/__log`)).json()
     const chatRequest = log.requests.find((r) => r.path === "/api/v1/chat/api/chat")
     process.stdout.write(JSON.stringify({ chatRequest }) + "\n")
+  } else if (which === "stale-cookie") {
+    // magpie hands every hook its own getAuth closure, so the second call
+    // site is given the cookie the first one already spent: it must not
+    // spend it again, or the upstream kills the account
+    const { makeSession } = await import("../src/session.mjs")
+    const auth = { type: "oauth", refresh, access: "", expires: 0 }
+    const first = makeSession(async () => auth)
+    const a = await first.renew()
+    const second = makeSession(async () => auth)
+    const b = await second.renew()
+    const log = await (await fetch(`${process.env.INFINALL_BASE}/__log`)).json()
+    process.stdout.write(
+      JSON.stringify({
+        first: a?.refresh,
+        second: b?.refresh,
+        refreshes: (log.requests ?? []).filter((r) => r.path === "/api/v1/auth/refresh").length,
+      }) + "\n",
+    )
   } else if (which === "usage") {
     const auth = { type: "oauth", refresh, access: "", expires: 0 }
     const usage = await plugin.auth.usage(async () => auth, { id: "infinall" })

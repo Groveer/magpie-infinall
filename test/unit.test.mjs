@@ -15,7 +15,7 @@ import { buildModels, entryOf, normalizeModel } from "../src/models.mjs"
 import { jwtExp, makeSession, newRefresh } from "../src/session.mjs"
 import { sseEvents } from "../src/chat.mjs"
 import { loginError, normalizeEmail, normalizePassword } from "../src/login.mjs"
-import { errorOf } from "../src/http.mjs"
+import { errorOf, onceAgain } from "../src/http.mjs"
 
 test("errorOf reads an HTML 403 as a gateway block, not a sign-out", () => {
   const err = errorOf(403, "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01//EN\"><HTML><HEAD><TITLE>ERROR: The request could not be satisfied</TITLE>", "续期 refresh_token")
@@ -26,6 +26,22 @@ test("errorOf reads an HTML 403 as a gateway block, not a sign-out", () => {
 test("errorOf still reads a JSON 403 as the token being turned away", () => {
   const err = errorOf(403, JSON.stringify({ message: "invalid" }), "续期 refresh_token")
   assert.equal(err.signIn, "expired")
+})
+
+test("onceAgain asks a second time after a 5xx, and stops there", async () => {
+  let n = 0
+  const second = await onceAgain(async () => ({ status: ++n === 1 ? 500 : 200 }), { wait: 1 })
+  assert.equal(second.status, 200)
+  assert.equal(n, 2)
+
+  let m = 0
+  const twice = await onceAgain(async () => ({ status: 500, n: ++m }), { wait: 1 })
+  assert.equal(twice.status, 500)
+  assert.equal(twice.n, 2, "two tries, and the last answer stands")
+
+  let k = 0
+  await onceAgain(async () => ({ status: 401, k: ++k }), { wait: 1 })
+  assert.equal(k, 1, "a 4xx is not asked again")
 })
 
 test("splitMessages folds the system message into the last user turn", () => {
@@ -187,6 +203,16 @@ test("makeSession reads a sync getAuth too", async () => {
   const auth = { type: "oauth", refresh: "refresh-abc", access: "access-abc", expires: Date.now() + 3_600_000 }
   const session = makeSession(() => auth)
   assert.equal((await session.now()).access, "access-abc")
+})
+
+test("makeSession sends the newer of magpie's access and its own", async () => {
+  // a renewal on magpie's clock replaces the access; the older one is not
+  // accepted by the upstream, so the newer one has to win
+  let auth = { type: "oauth", refresh: "r", access: "old", expires: Date.now() + 600_000 }
+  const session = makeSession(async () => auth)
+  assert.equal((await session.now()).access, "old")
+  auth = { ...auth, access: "new", expires: Date.now() + 900_000 }
+  assert.equal((await session.now()).access, "new")
 })
 
 test("normalizeEmail reads the address a person types", () => {

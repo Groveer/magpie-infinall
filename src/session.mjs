@@ -19,6 +19,11 @@ import { errorOf, jsonOf, request, REFRESH_TIMEOUT } from "./http.mjs"
 // An access is renewed when this much of its life is left.
 const EXPIRY_MARGIN_MS = 120_000
 
+// An access whose JWT carries no readable exp is taken to live this long:
+// long enough not to spend a rotating cookie on every request, short
+// enough to be renewed before the upstream turns it away.
+const UNREADABLE_LIFE_MS = 10 * 60 * 1000
+
 // jwtExp reads when a JWT expires, in ms since the epoch, or 0 when it
 // can't be told.
 export function jwtExp(token) {
@@ -54,12 +59,36 @@ export function newRefresh(headers) {
 //   session.renew(force): the sign-in's fields to keep over the old
 //     ({ refresh, access, expires }), or undefined when there is nothing
 //     to renew
+//
+// A refresh_token is single-use and rotating, and magpie is not the only
+// one holding it: magpie's auth.refresh renews on its own clock, and this
+// session renews when the upstream turns an access away. Two authorities,
+// one cookie — so a cookie this process has already spent is answered with
+// the cookie that replaced it, whoever asks. Without that, magpie's next
+// renewal presents the spent one, gets a 401, and marks the account signed
+// out while the live cookie sits in memory here.
+const ROTATIONS = new Map() // spent refresh_token -> the one that replaced it
+const ROTATION_KEEP = 8
+
+function remember(spent, next) {
+  if (!spent || !next) return
+  ROTATIONS.set(spent, next)
+  while (ROTATIONS.size > ROTATION_KEEP) ROTATIONS.delete(ROTATIONS.keys().next().value)
+}
+
 export function makeSession(getAuth, { signal } = {}) {
-  let held // { source, access, expires }
+  let held // { access, expires }
   let renewing // a renewal under way, so two callers wait on the one
   let rotatedRefresh = "" // a cookie a renewal turned, kept while this session lives
 
   const due = (expires) => !expires || Date.now() >= expires - EXPIRY_MARGIN_MS
+
+  // lifeOf is when an access expires: what the sign-in says, else its own
+  // JWT, else a conservative stand-in.
+  const lifeOf = (access, said) => {
+    if (Number.isFinite(said) && said > 0) return said
+    return jwtExp(access) || (access ? Date.now() + UNREADABLE_LIFE_MS : 0)
+  }
 
   // fresh reads the sign-in's own access: magpie's auth.refresh keeps it
   // up to date, and what magpie saved is the account as it stands now. A
@@ -77,7 +106,7 @@ export function makeSession(getAuth, { signal } = {}) {
     if (auth.type !== "oauth") return undefined
     const refresh = (rotatedRefresh || (typeof auth.refresh === "string" ? auth.refresh.trim() : ""))
     const access = typeof auth.access === "string" ? auth.access.trim() : ""
-    const expires = Number.isFinite(auth.expires) && auth.expires > 0 ? auth.expires : jwtExp(access)
+    const expires = lifeOf(access, auth.expires)
     return { refresh, access, expires }
   }
 
@@ -89,14 +118,19 @@ export function makeSession(getAuth, { signal } = {}) {
     if (!auth.refresh) throw new Error("这个账户没有 refresh_token，请重新登录")
     if (renewing) return renewing
 
-    // A cookie this session already rotated is the account as it stands
-    // now, and the one on disk was spent to get it. When the cached access
-    // it bought still holds, do not spend anything further: hand back the
-    // rotated cookie and the live access. Otherwise magpie's own auth.refresh
-    // (which runs on its own clock, and saves what it gets) would renew with
-    // the stale disk token, turn a 401 on the spent cookie, and mark the
-    // account signed out while this session holds a perfectly good one —
-    // two authorities rotating one single-use cookie.
+    // the cookie presented may already have been spent — by magpie's own
+    // renewal, or by this process while serving another request
+    const spent = ROTATIONS.get(auth.refresh)
+    const presented = spent?.refresh || rotatedRefresh || auth.refresh
+
+    // A cookie that was spent is not spent again: an access it bought that
+    // still holds is handed straight back, so magpie saves the live cookie
+    // instead of turning a 401 on a dead one.
+    if (spent && !due(spent.expires)) {
+      held = { access: spent.access, expires: spent.expires }
+      return { refresh: spent.refresh, access: spent.access, expires: spent.expires }
+    }
+    // same for a rotation this session made itself
     if (rotatedRefresh && cached()) {
       return { refresh: rotatedRefresh, access: held.access, expires: held.expires }
     }
@@ -104,7 +138,7 @@ export function makeSession(getAuth, { signal } = {}) {
     const task = (async () => {
       const res = await request(`${BASE}/auth/refresh`, {
         method: "POST",
-        refresh: auth.refresh,
+        refresh: presented,
         timeout: REFRESH_TIMEOUT,
         signal,
       })
@@ -119,11 +153,13 @@ export function makeSession(getAuth, { signal } = {}) {
       const rotated = newRefresh(res.headers)
       if (rotated) rotatedRefresh = rotated
       const out = {
-        refresh: rotated || auth.refresh,
+        refresh: rotated || presented,
         access,
-        expires: jwtExp(access),
+        expires: lifeOf(access, 0),
       }
       held = { access, expires: out.expires }
+      remember(auth.refresh, out)
+      remember(presented, out)
       return out
     })()
 
@@ -134,17 +170,24 @@ export function makeSession(getAuth, { signal } = {}) {
   }
 
   return {
-    // now is the access to send on a request: the cached one, else the
-    // sign-in's, renewed when it is due. When the answer rotated the
-    // cookie, refresh carries the new one — a caller that keeps the account
-    // (a sign-in) must hand it back, or the rotation is lost.
+    // now is the access to send on a request: the freshest one either side
+    // holds, else a renewal. When the answer rotated the cookie, refresh
+    // carries the new one — a caller that keeps the account (a sign-in)
+    // must hand it back, or the rotation is lost.
     async now() {
       const auth = await fresh()
       if (!auth) throw new Error("这个账户没有保存登录状态，请重新登录")
-      if (cached()) return { access: cached(), expires: held.expires }
-      if (auth.access && !due(auth.expires)) {
-        held = { access: auth.access, expires: auth.expires }
-        return { access: auth.access, expires: auth.expires }
+      // magpie's copy and this session's cache are two views of one
+      // account, and either can be the newer: magpie renews on a clock, we
+      // renew on a refusal. Take whichever access lives longer — a renewal
+      // anywhere replaces the access, and the older one is not accepted.
+      let best = held
+      if (auth.access && (!best || (auth.expires || 0) > (best.expires || 0))) {
+        best = { access: auth.access, expires: auth.expires }
+      }
+      if (best && !due(best.expires)) {
+        held = best
+        return { access: best.access, expires: best.expires }
       }
       const got = await renew()
       return { access: got.access, expires: got.expires, refresh: got.refresh }

@@ -21,6 +21,7 @@ async function runOne(env, which) {
     tokenInBody: !!env.tokenInBody,
     answer: env.answer,
     replay: !!env.replay,
+    failOnce: env.failOnce ?? [],
   })
   try {
     const fullEnv = {
@@ -104,6 +105,22 @@ test("a session that rotated keeps renewing with the rotated cookie", async () =
   // on the second call.
   const got = await runOne({ rotated: true }, "refresh-twice")
   assert.equal(got.renewed, true, "second renewal went through with the rotated cookie")
+})
+
+test("a 5xx on the model list is asked about once more", async () => {
+  // the upstream answers 500 now and then on a healthy request
+  const got = await runOne({ failOnce: ["/api/v1/chat/api/models"] }, "load")
+  assert.ok(got.models["claude-opus-5-5"], "the catalog arrives on the second look")
+})
+
+test("a cookie already spent is answered with the one that replaced it", async () => {
+  // magpie renews through a fresh getAuth closure each time, and hands it
+  // the cookie it saved last — which a request already spent. Presenting a
+  // spent cookie again is a 401 that signs the account out for good.
+  const got = await runOne({ rotated: true }, "stale-cookie")
+  assert.ok(got.first, "the first renewal rotated the cookie")
+  assert.equal(got.second, got.first, "the second is handed the live cookie, not the spent one")
+  assert.equal(got.refreshes, 1, "the spent cookie was not presented again")
 })
 
 test("loader.fetch streams an OpenAI chat completion", async () => {
