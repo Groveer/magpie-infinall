@@ -10,7 +10,7 @@
 
 import { randomUUID } from "node:crypto"
 import { BASE, CREDITS, modelsURL } from "./base.mjs"
-import { CHAT_TIMEOUT, errorOf, jsonOf, onceAgain, reasonOf, request } from "./http.mjs"
+import { CHAT_TIMEOUT, errorOf, jsonOf, onceAgain, reasonOf, request, waitFor } from "./http.mjs"
 
 // multipart builds a multipart/form-data body and its Content-Type. Every
 // field is sent as text, as the SPA sends them.
@@ -89,6 +89,12 @@ export async function runChat({ access, message, history = [], model, title = ""
   let step = 0
   for (;;) {
     const record = await readRun(access, runId, signal)
+    // a look that was turned away for asking too often is not a failure of
+    // the run: the service said how long to wait, so wait and look again
+    if (record.throttled) {
+      await pause(record.wait, signal)
+      continue
+    }
     if (record.model && record.model !== routedModel) {
       routedModel = record.model
       fn?.({ type: "model", model: routedModel })
@@ -128,7 +134,14 @@ async function readRun(access, runId, signal) {
       key: access,
       signal,
     }),
+    // the loop above does the waiting for a 429, so it is handed back as-is
+    { retryThrottle: false },
   )
+  if (res.status === 429) {
+    // asking again too soon only spends more of the budget: the wait the
+    // service named is handed up to the loop, which looks again after it
+    return { throttled: true, wait: waitFor(res), content: "", status: "", model: "", error: "" }
+  }
   if (!res.ok) throw errorOf(res.status, res.text, "读取对话状态")
   const body = jsonOf(res.text) ?? {}
   const data = body.data ?? body
@@ -156,9 +169,11 @@ const pause = (ms, signal) =>
 const RUN_WAIT_MS = 280_000
 
 // RUN_STEPS is how long to wait between looks at the record: close together
-// at first, so a short answer shows at once, then a steady beat that is
-// quick enough to read as streaming but not a hammering of the endpoint.
-const RUN_STEPS = [250, 300, 400, 500, 700, 900, 1200]
+// at first, so a short answer shows at once, then a steady beat that reads
+// as streaming without spending the account's request budget — the service
+// allows a hundred requests a minute and the same budget is shared with the
+// app open in a browser tab.
+const RUN_STEPS = [250, 300, 400, 500, 700, 1000, 1500, 2000]
 
 // fetchCatalog reads the models the upstream lists. which is "chat" (the
 // default) or "image"; each answers a list under data.

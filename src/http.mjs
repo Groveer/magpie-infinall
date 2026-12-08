@@ -69,15 +69,47 @@ export async function readLimited(res, limit = BODY_LIMIT) {
 // call should not fail on the first one.
 export const transient = (status) => status >= 500 && status <= 599
 
-// onceAgain asks a second time when the first answer was a 5xx. attempt
-// answers something with a status (a request's result, or a Response), and
-// a second 5xx is handed back as-is.
-export async function onceAgain(attempt, { tries = 2, wait = 400 } = {}) {
+// throttled says the account asked too often: the service counts requests
+// against a budget (100 a minute, and a shared one), and a busy client —
+// a streaming chat polls its run while the app in a browser tab polls the
+// same account — can spend it.
+export const throttled = (status) => status === 429
+
+// waitFor is how long the service said to wait before asking again, off
+// Retry-After (seconds or a date) or the rate-limit reset window. It is
+// clamped: never a stall under half a second, never a wait that outlives
+// the caller's patience.
+export function waitFor(answer, fallback = 2000) {
+  const headers = answer?.headers
+  // a header that is present is the service's word, even "0" (it means
+  // "as soon as you like"); a missing or unreadable one falls to the next
+  const seconds = (name) => {
+    const raw = headers?.get?.(name)
+    if (raw === null || raw === undefined || String(raw).trim() === "") return NaN
+    const n = Number(raw)
+    return Number.isFinite(n) && n >= 0 ? n : NaN
+  }
+  const said = seconds("retry-after")
+  const reset = seconds("x-ratelimit-reset")
+  const ms = Number.isFinite(said) ? said * 1000
+    : Number.isFinite(reset) ? reset * 1000
+    : fallback
+  return Math.min(Math.max(ms, 500), 30_000)
+}
+
+// onceAgain asks a second time when the first answer was a 5xx (or a 429,
+// unless the caller would rather wait it out itself). attempt answers
+// something with a status (a request's result, or a Response), and a
+// second failure is handed back as-is.
+export async function onceAgain(attempt, { tries = 2, wait = 400, retryThrottle = true } = {}) {
   let answer
   for (let i = 0; i < tries; i++) {
-    if (i) await new Promise((ok) => setTimeout(ok, wait * i))
+    if (i) {
+      const asked = wait * i
+      await new Promise((ok) => setTimeout(ok, throttled(answer?.status) ? Math.max(asked, waitFor(answer)) : asked))
+    }
     answer = await attempt(i)
-    if (!transient(answer?.status)) return answer
+    if (!transient(answer?.status) && !(retryThrottle && throttled(answer?.status))) return answer
   }
   return answer
 }
@@ -152,7 +184,7 @@ export function errorOf(status, text, what, { signIn = true, rejected = "refresh
     return new HttpError(`${what}被拒绝，${rejected}（HTTP 403）${tail}`, turned)
   }
   if (status === 404) return new HttpError(`${what}失败，地址或端点不存在（HTTP 404）${tail}`, { status })
-  if (status === 429) return new HttpError(`${what}失败，请求过于频繁（HTTP 429），请稍后再试${tail}`, { status })
+  if (status === 429) return new HttpError(`${what}失败，请求过于频繁（HTTP 429），账户的请求额度用完了，等待一分钟再试${tail}`, { status })
   if (status >= 500) return new HttpError(`${what}失败，服务端出错（HTTP ${status}）${tail}`, { status })
   return new HttpError(`${what}失败（HTTP ${status}）${tail}`, { status })
 }

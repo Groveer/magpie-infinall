@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.9]
+
+### Fixed
+
+- **429s no longer lose the turn.** The account's request budget (a hundred a minute) is shared with
+  the app open in a browser tab, and following a long run spends it. A look at the run's record that
+  is turned away for asking too often is now waited out — as long as the service's `Retry-After` (or
+  its rate-limit reset) says — and looked at again, instead of failing the whole chat. The other
+  requests ask twice on a 429, waiting as asked.
+- Following a run is gentler: the beat between looks settles at two seconds rather than just over
+  one, which is still read as streaming and spends half the budget.
+
 ## [0.2.8]
 
 ### Fixed

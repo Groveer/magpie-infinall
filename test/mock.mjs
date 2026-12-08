@@ -50,6 +50,7 @@ export async function startMock({
   tokenInBody = false,
   answer = "Hello, world!",
   grows = false,
+  throttleRun = false,
   failOnce = [],
 } = {}) {
   // paths that answer a 500 on the first look only: the upstream does that

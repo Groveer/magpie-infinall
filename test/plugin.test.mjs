@@ -21,6 +21,7 @@ async function runOne(env, which) {
     tokenInBody: !!env.tokenInBody,
     answer: env.answer,
     grows: !!env.grows,
+    throttleRun: !!env.throttleRun,
     failOnce: env.failOnce ?? [],
   })
   try {
@@ -137,6 +138,14 @@ function said(body) {
     .map((line) => JSON.parse(line.slice(6)).choices[0].delta.content ?? "")
     .join("")
 }
+
+test("a look at the run that was throttled is waited out, not failed", async () => {
+  // the account's request budget is shared with the app in a browser tab:
+  // a 429 while following a run must not lose the answer
+  const got = await runOne({ throttleRun: true }, "chat")
+  assert.equal(got.status, 200)
+  assert.equal(said(got.text), "Hello, world!", "the answer still arrives whole")
+})
 
 test("an answer written while the reader watches arrives whole", async () => {
   // the run's record grows as it writes: every look shows a little more,

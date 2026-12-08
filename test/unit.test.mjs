@@ -14,7 +14,7 @@ import {
 import { buildModels, entryOf, normalizeModel } from "../src/models.mjs"
 import { jwtExp, makeSession, newRefresh } from "../src/session.mjs"
 import { loginError, normalizeEmail, normalizePassword } from "../src/login.mjs"
-import { errorOf, onceAgain } from "../src/http.mjs"
+import { errorOf, onceAgain, waitFor } from "../src/http.mjs"
 
 test("errorOf reads an HTML 403 as a gateway block, not a sign-out", () => {
   const err = errorOf(403, "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01//EN\"><HTML><HEAD><TITLE>ERROR: The request could not be satisfied</TITLE>", "续期 refresh_token")
@@ -64,6 +64,15 @@ test("splitMessages renders assistant tool_calls and tool results", () => {
   ], "relay instructions")
   assert.match(history[1].content, /\[Tool call: get with arguments/)
   assert.equal(message, "[Tool result from get]: 42\n\nrelay instructions")
+})
+
+test("waitFor takes the wait the service named, within reason", () => {
+  const said = (headers) => waitFor({ headers: new Headers(headers) })
+  assert.equal(said({ "Retry-After": "3" }), 3000, "seconds")
+  assert.equal(said({ "x-ratelimit-reset": "12" }), 12_000, "the reset window, when no Retry-After")
+  assert.equal(said({ "Retry-After": "0" }), 500, "never a stall under half a second")
+  assert.equal(said({ "Retry-After": "600" }), 30_000, "never a wait past half a minute")
+  assert.equal(said({}), 2000, "and a plain wait when nothing was said")
 })
 
 test("parseToolCalls pulls tool_call blocks out of an answer", () => {
