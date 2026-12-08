@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3]
+
+### Changed
+
+- **The icon is the app's own.** It was a hand-drawn stand-in; it is now the
+  `https://app.infinall.ai/assets/brand/logo-icon.svg` the site serves as its favicon,
+  embedded as a `data:image/svg+xml` URI.
+
 ## [0.2.2]
 
 ### Fixed
