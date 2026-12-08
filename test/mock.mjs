@@ -56,6 +56,7 @@ export async function startMock({
   tokenInBody = false,
   answer = "Hello, world!",
   replay = false,
+  silent = false,
   failOnce = [],
 } = {}) {
   // paths that answer a 500 on the first look only: the upstream does that
@@ -192,8 +193,37 @@ export async function startMock({
         // the real upstream replays a finished run on the same stream: with
         // replay on, the mock does too, so a reader that stops at the run's
         // end shows up as not doubling the answer
+        if (silent) {
+          // and it sometimes closes a stream before the run answers, with
+          // the answer only to be read from the run itself
+          res.end(`id: 1\ndata: {"type":"model","model":"claude-opus-5-5"}\n\n`)
+          return
+        }
         const run = chatEvents(answer, { routed: "claude-opus-5-5" })
         res.end(replay ? run + run : run)
+        return
+      }
+
+      // a run's own record, which is where an answer the stream never said
+      // is read from
+      const runOne = path.match(/^\/api\/v1\/chat\/api\/runs\/([^/]+)$/)
+      if (runOne) {
+        if (!access) {
+          res.writeHead(401, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: { message: "no access" } }))
+          return
+        }
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(
+          JSON.stringify({
+            id: runOne[1],
+            conversation_id: "conversation-mock",
+            status: "done",
+            assistant_seq: 1,
+            content: silent ? answer : "",
+            model: "claude-opus-5-5",
+          }),
+        )
         return
       }
 

@@ -21,6 +21,7 @@ async function runOne(env, which) {
     tokenInBody: !!env.tokenInBody,
     answer: env.answer,
     replay: !!env.replay,
+    silent: !!env.silent,
     failOnce: env.failOnce ?? [],
   })
   try {
@@ -121,6 +122,23 @@ test("a cookie already spent is answered with the one that replaced it", async (
   assert.ok(got.first, "the first renewal rotated the cookie")
   assert.equal(got.second, got.first, "the second is handed the live cookie, not the spent one")
   assert.equal(got.refreshes, 1, "the spent cookie was not presented again")
+})
+
+test("a run that answers nothing is a failure, not an empty reply", async () => {
+  // a completed reply with nothing in it reads as a broken turn up the
+  // stack, so it is reported as one here, naming the model
+  const got = await runOne({ answer: "" }, "chat")
+  assert.equal(got.status, 502)
+  assert.match(got.text, /没有返回任何内容/)
+  assert.match(got.text, /claude-opus-5-5/)
+})
+
+test("an answer the stream never said is read from the run itself", async () => {
+  // the upstream closes the stream before the run answers, now and then:
+  // answering with nothing reads as a failed turn everywhere above
+  const got = await runOne({ silent: true }, "chat")
+  assert.equal(got.status, 200)
+  assert.match(got.text, /Hello, world!/, "the answer came from the run, not the stream")
 })
 
 test("loader.fetch streams an OpenAI chat completion", async () => {
