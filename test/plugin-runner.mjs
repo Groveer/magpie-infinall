@@ -132,6 +132,43 @@ try {
     const log = await (await fetch(`${process.env.INFINALL_BASE}/__log`)).json()
     const chatRequest = log.requests.find((r) => r.path === "/api/v1/chat/api/chat")
     process.stdout.write(JSON.stringify({ status: res.status, text, error, chatRequest }) + "\n")
+  } else if (which === "thread") {
+    // Seven turns pin down which tier ties a turn to its conversation. The
+    // second echoes the first turn's answer under a *different* chat id, so
+    // only the transcript hash chain can match it. The third starts from one
+    // message under the first chat's id, so only the chat-keyed entry can
+    // match it. The fourth is another chat. The fifth is a subagent of the
+    // first chat, which owns its own thread. The last two carry magpie's own
+    // conversation header, which names the chat even for a client that sends
+    // no session id — and outranks the one that client did send.
+    const auth = { type: "oauth", refresh, access: "", expires: 0 }
+    const loader = await plugin.auth.loader(async () => auth, { id: "infinall" })
+    const send = (messages, headers) =>
+      loader.fetch(`${process.env.INFINALL_BASE}/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ model: "claude-opus-5-5", messages, stream: false }),
+      }).then((res) => res.text())
+    const answer = process.env.INFINALL_ANSWER ?? "Hello, world!"
+    await send([{ role: "user", content: "hi" }], { "x-magpie-session": "chat-a" })
+    await send(
+      [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: answer },
+        { role: "user", content: "again" },
+      ],
+      { "x-magpie-session": "chat-a-2" },
+    )
+    await send([{ role: "user", content: "carry on" }], { "x-magpie-session": "chat-a" })
+    await send([{ role: "user", content: "hi" }], { "x-magpie-session": "chat-b" })
+    await send([{ role: "user", content: "hi" }], { "x-magpie-session": "chat-a", "x-magpie-subagent": "sub-1" })
+    await send([{ role: "user", content: "solo" }], { "x-magpie-conversation": "magpie-xyz", "x-magpie-session": "chat-c" })
+    await send([{ role: "user", content: "solo again" }], { "x-magpie-conversation": "magpie-xyz", "x-magpie-session": "chat-c-2" })
+    const log = await (await fetch(`${process.env.INFINALL_BASE}/__log`)).json()
+    const ids = (log.requests ?? [])
+      .filter((r) => r.path === "/api/v1/chat/api/chat")
+      .map((r) => /name="conversation_id"\r\n\r\n([^\r]*)/.exec(r.body ?? "")?.[1] ?? "")
+    process.stdout.write(JSON.stringify({ ids }) + "\n")
   } else if (which === "multipart") {
     const auth = { type: "oauth", refresh, access: "", expires: 0 }
     const loader = await plugin.auth.loader(async () => auth, { id: "infinall" })

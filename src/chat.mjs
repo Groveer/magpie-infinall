@@ -44,13 +44,17 @@ export function multipart(fields) {
 //   { type: "model", model }        the model the run routed to, once known
 //   { type: "run_end", status }     the run finished, with the record's status
 //   { type: "done" }                the reading is over
+// conversationId names the upstream conversation the run belongs to. The
+// caller keeps one id for the whole chat (conversations.mjs): a fresh id per
+// run made every turn a new conversation in the app, and opening
+// conversations is what the account's budget is counted against.
+//
 // It resolves { status, text, model } when the run is done, and throws when
 // the run failed.
-export async function runChat({ access, message, history = [], model, title = "", timeZone = "", signal, fn } = {}) {
-  const conversationId = `conversation-${randomUUID()}`
+export async function runChat({ access, message, history = [], model, title = "", timeZone = "", conversationId = "", signal, fn } = {}) {
   const form = multipart({
     message: String(message ?? ""),
-    conversation_id: conversationId,
+    conversation_id: String(conversationId || `conversation-${randomUUID()}`),
     model: String(model ?? ""),
     history: JSON.stringify(history ?? []),
     doc_ids: "[]",

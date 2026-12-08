@@ -55,6 +55,39 @@ Infinall's chat upstream has no native tool channel and no system role, so the t
   after about half a minute, and replays a finished run in full);
 - renders the answer as an OpenAI chat-completion stream, so magpie and the SDK see a normal provider.
 
+### One conversation per chat
+
+A chat keeps one upstream conversation instead of opening a new one on every request. Opening
+conversations is what the account's tighter budget counts, so a new id per turn — which is what every
+request used to get — is how a chat reached 429 in a few turns. The conversation to continue is found
+from the request itself, most exact match first:
+
+1. **the transcript's hash chain** — the client appended to a conversation we answered (the normal
+   case: each turn echoes the previous answer);
+2. **the reply anchors** — the client rewrote old history (compaction, rewind), so the chain broke but
+   our last answer plus the three messages before it still identify the conversation;
+3. **the chat's id** — magpie stamps every request of one chat with its own conversation id
+   (`x-magpie-conversation`), which names the chat even for a client that sends no session id at all;
+   failing that, the affinity id the client sends (`x-magpie-session`, else `session_id` /
+   `x-session-id` / `x-thread-id` …). This is what a fresh request with no history falls back on. A
+   subagent's turns are their own thread inside the chat, so they never claim the chat's conversation.
+
+The store keeps only hashes and conversation ids (never message text, and the chat's id is stored
+hashed — a client names its own session) in
+`$XDG_CONFIG_HOME/magpie-infinall/conversations.json` (`INFINALL_STATE_DIR` overrides; `%APPDATA%` on
+Windows, `Application Support` on macOS), because a plugin host reload — an update, a host recycled
+for memory, the next start — would otherwise drop every cached conversation. Two instances writing
+that file merge their writes, so neither loses the other's conversations.
+
+An entry is claimed when used, so two requests racing the same transcript do not both append to it,
+and put back if the turn fails before it commits — unless the answer had already started streaming,
+in which case the caller's retry carries it. The claim is written down too, so a store that loaded
+the file before the claim does not hand the entry out again. Entries expire after a day, and the
+store holds at most 200.
+
+A new conversation still names itself from the chat's first message; later turns leave the title
+alone, so a chat is not renamed under someone mid-conversation.
+
 ## What magpie sees
 
 magpie keeps one account per sign-in, labelled with the account's email. Each sign-in is an OpenAI-compatible provider whose models point at the account's own translation layer, so magpie's request layer sends OpenAI shapes and the plugin translates. The usage card shows the account's credit; the card's own button re-reads the catalog.
@@ -66,6 +99,7 @@ The plugin reads its options from magpie's provider settings:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `include-image-models` | `true` | List the image catalog alongside the chat models. |
+| `reuse-conversation` | `true` | Keep one upstream conversation per chat instead of opening a new one on every request. Turning it off restores the old behaviour (a new conversation per turn), which spends the stricter budget and reaches 429 quickly. |
 
 ## Development
 

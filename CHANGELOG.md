@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1]
+
+### Fixed
+
+- **A chat keeps one upstream conversation.** Every request used to open a conversation of its own
+  (`conversation-<uuid>` minted per turn), and opening conversations is what the account's tighter
+  budget counts — so a chat reached 429 after a handful of turns, and parallel requests reached it
+  sooner. The plugin now continues the conversation the chat already has: the request's transcript is
+  matched against what it answered last (a hash chain over the messages), with two fallbacks for
+  clients that rewrite old history (reply anchors) or send no history at all (the chat's id: magpie's
+  `x-magpie-conversation` header first, then the client's `x-magpie-session` and friends). A
+  subagent's turns are their own thread, so they do not claim the chat's conversation. A different
+  account or model still opens its own conversation. The ids
+  are kept in `conversations.json` under the plugin's config directory (hashes and ids only, never
+  message text) because magpie may build the plugin again between requests; entries expire after a
+  day and the store holds at most 200. An entry is claimed when used — two requests racing the same
+  transcript do not both append to one conversation — and put back when a turn fails before it
+  commits, so a retry continues the same thread — unless the answer had already started to stream,
+  where the caller's retry carries it.
+- **The stored cache survives being written by two instances.** Each write merged the whole store
+  from memory, so two plugin hosts on one file (a host being replaced, a second magpie) lost each
+  other's conversations; writes now merge with the file, claims included, and the file is trimmed to
+  the bound on the way in rather than only in memory. The chat's id is stored hashed instead of as the
+  client sent it.
+- `reuse-conversation` is read per request, so turning it off and on again takes effect without a
+  plugin reload.
+- The title is sent on the turn that opens a conversation only, so a chat is not renamed by its later
+  turns.
+
+### Added
+
+- `reuse-conversation` provider option (on by default) to turn the reuse off.
+
 ## [0.3.0]
 
 ### Added

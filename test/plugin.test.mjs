@@ -8,6 +8,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { BAD_PASSWORD, GOOGLE_EMAIL, OTP_CODE, OTP_SESSION, startMock } from "./mock.mjs"
 
 const RUNNER = new URL("plugin-runner.mjs", import.meta.url)
@@ -35,6 +38,12 @@ async function runOne(env, which) {
       INFINALL_CODE: env.code ?? OTP_CODE,
       INFINALL_ROTATED: env.rotated ? "1" : "",
       INFINALL_IMAGE: env.image ? "1" : "",
+      // the answer the mock gives, so a step can echo it back as its own
+      // transcript would
+      INFINALL_ANSWER: typeof env.answer === "string" ? env.answer : "Hello, world!",
+      // the conversation store keeps its file here: a temp directory per
+      // run, so one test's chats never leak into another's
+      INFINALL_STATE_DIR: env.stateDir ?? mkdtempSync(join(tmpdir(), "infinall-state-")),
     }
     const child = spawn(process.execPath, [RUNNER.pathname, which], {
       env: fullEnv,
@@ -270,6 +279,18 @@ test("the chat request carries the multipart fields", async () => {
   assert.match(got.chatRequest.body, /hello/)
   assert.match(got.chatRequest.body, /name="model"/)
   assert.match(got.chatRequest.body, /claude-opus-5-5/)
+})
+
+test("the turns of one chat continue one conversation", async () => {
+  const got = await runOne({}, "thread")
+  assert.equal(got.ids.length, 7, "seven turns were sent")
+  assert.ok(got.ids[0], "the first turn names a conversation it opened")
+  assert.equal(got.ids[1], got.ids[0], "an echoed transcript continues it even under another chat id")
+  assert.equal(got.ids[2], got.ids[0], "a one-message turn is tied to it by its chat id alone")
+  assert.notEqual(got.ids[3], got.ids[0], "another chat opens its own conversation")
+  assert.notEqual(got.ids[4], got.ids[0], "a subagent's turn is its own thread, not the chat's conversation")
+  assert.equal(got.ids[6], got.ids[5], "magpie's conversation header names the chat, over the session id the client sent")
+  assert.notEqual(got.ids[5], got.ids[0], "and it is that conversation, not another one")
 })
 
 test("the usage card reads the account's credit", async () => {

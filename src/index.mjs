@@ -13,7 +13,9 @@
 // refresh_token is single-use, so a plugin that rotated the browser's value
 // would sign the browser out on every request.
 
+import { join } from "node:path"
 import { BASE, NPM, PROVIDER, PROVIDER_NAME, accountOfAuth, metadataOf } from "./base.mjs"
+import { createConversationStore, defaultStateDir } from "./conversations.mjs"
 import { jsonOf } from "./http.mjs"
 import { checkAccount, normalizeCode, normalizeEmail, normalizePassword, sendCode, signIn, verifyCode } from "./login.mjs"
 import { jwtExp, makeSession } from "./session.mjs"
@@ -23,6 +25,16 @@ import { isChatCompletion, isEmbeddings, translateCompletion } from "./translate
 
 // OPTIONS are the switches magpie shows for this provider.
 const OPTIONS = [
+  {
+    key: "reuse-conversation",
+    label: "沿用上游会话",
+    labels: { en: "Reuse the upstream conversation" },
+    description: "同一对话的多轮请求共用一个 Infinall 会话，而不是每轮新建。新建会话的开销要计在更紧的配额上，每个请求都新建很快就触发 429。",
+    descriptions: {
+      en: "Keep one Infinall conversation for a chat instead of opening a new one on every turn — opening conversations is what makes the account hit 429.",
+    },
+    default: true,
+  },
   {
     key: "include-image-models",
     label: "列出图像模型",
@@ -159,6 +171,18 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
     return typeof value === "boolean" ? value : fallback
   }
   const includeImage = () => option("include-image-models", options["include-image-models"] ?? true)
+  const reuseConversation = () => option("reuse-conversation", options["reuse-conversation"] ?? true)
+
+  // One conversation id per chat, kept across turns. File backed so the
+  // cache survives a plugin host reload — a plugin update, a host recycled
+  // for memory, the next start — instead of starting over on every one.
+  // Only hashes and conversation ids are written, never message text.
+  let conversationStore
+  const conversations = () => {
+    if (!reuseConversation()) return undefined
+    conversationStore ??= createConversationStore({ file: join(defaultStateDir(), "conversations.json") })
+    return conversationStore
+  }
 
   // Keep the account's loader session across requests.
   const sessions = new WeakMap()
@@ -234,7 +258,7 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
         return {
           apiKey: "",
           baseURL: BASE,
-          fetch: async (input, init = {}) => signedFetch(input, init, session),
+          fetch: async (input, init = {}) => signedFetch(input, init, session, conversations),
         }
       },
 
@@ -309,6 +333,45 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
   }
 }
 
+// SESSION_HEADERS are the affinity ids a client stamps on every request of
+// one chat, most specific first: the gateway's own (it names the conversation
+// even when the client sends no session id at all, pi among them), then the
+// ids OpenAI clients send. A per-request id (x-client-request-id) is left
+// out: it names one request, so it would key a conversation to a request that
+// never comes again.
+const SESSION_HEADERS = [
+  "x-magpie-conversation",
+  "x-magpie-session",
+  "session_id",
+  "x-session-id",
+  "x-session-affinity",
+  "x-thread-id",
+  "x-conversation-id",
+]
+
+// sessionKeyOf names the chat a request belongs to. A subagent's turns are
+// their own thread inside that chat — same history prefix, different agent —
+// so its id is appended; without that, a subagent's turn would claim the
+// parent conversation.
+const SUBAGENT_HEADER = "x-magpie-subagent"
+
+function sessionKeyOf(input, init) {
+  let headers
+  try {
+    headers = new Headers(init?.headers ?? input?.headers ?? undefined)
+  } catch {
+    return ""
+  }
+  const read = (name) => {
+    const value = headers.get(name)
+    return typeof value === "string" && value.trim() ? value.trim() : ""
+  }
+  const chat = SESSION_HEADERS.map(read).find(Boolean)
+  if (!chat) return ""
+  const subagent = read(SUBAGENT_HEADER)
+  return subagent ? `${chat}|${subagent}` : chat
+}
+
 // signedFetch is the account's own fetch: it translates OpenAI chat
 // completions into Infinall's multipart + SSE upstream, and translates the
 // stream back. An embeddings call is answered rather than forwarded — the
@@ -316,7 +379,7 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
 // network as-is so a real endpoint is not swallowed. A 401 the upstream
 // turns away carries magpie's X-Magpie-Sign-In header, so magpie marks the
 // account as needing a sign-in.
-async function signedFetch(input, init, session) {
+async function signedFetch(input, init, session, conversations) {
   const url = typeof input === "string" || input instanceof URL ? String(input) : String(input?.url ?? "")
 
   if (isChatCompletion(url)) {
@@ -329,8 +392,14 @@ async function signedFetch(input, init, session) {
       })
     }
     const { access } = await session.now()
+    // who the conversation belongs to, and which chat this request is a
+    // turn of: magpie stamps every request of a chat with x-magpie-session,
+    // and other clients send their own affinity header. Both feed the
+    // conversation lookup (conversations.mjs).
+    const account = await session.account().catch(() => "")
+    const sessionKey = sessionKeyOf(input, init)
     try {
-      return await translateCompletion({ json: parsed, access, signal: init?.signal })
+      return await translateCompletion({ json: parsed, access, account, sessionKey, conversations: conversations(), signal: init?.signal })
     } catch (err) {
       if (err.signIn === "expired") {
         // the access was turned away: ask magpie to renew, then try once
@@ -338,7 +407,7 @@ async function signedFetch(input, init, session) {
         try {
           const renewed = await session.renew()
           if (renewed?.access) {
-            return await translateCompletion({ json: parsed, access: renewed.access, signal: init?.signal })
+            return await translateCompletion({ json: parsed, access: renewed.access, account, sessionKey, conversations, signal: init?.signal })
           }
         } catch {
           // the renewal failed: hand the original error back

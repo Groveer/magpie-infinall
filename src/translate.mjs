@@ -24,6 +24,12 @@
 import { randomUUID } from "node:crypto"
 import { PROVIDER } from "./base.mjs"
 import { runChat } from "./chat.mjs"
+import {
+  conversationScope,
+  rememberConversation,
+  replyMessage,
+  resolveConversation,
+} from "./conversations.mjs"
 
 // ---- message folding ---------------------------------------------------------
 
@@ -227,7 +233,13 @@ export function streamChunk(id, model, { delta = {}, finish = "" } = {}) {
 // request, the account's access token, and hands back a Response in
 // OpenAI's chat completion stream shape (a stream when the request asked
 // for one, a single JSON body when it didn't).
-export async function translateCompletion({ json = {}, access, signal } = {}) {
+//
+// conversations (conversations.mjs) keeps one upstream conversation per
+// chat: the new turn continues the id an earlier turn was answered in,
+// instead of opening a conversation of its own. account and sessionKey are
+// what that lookup is scoped and anchored by; without the store a fresh id
+// is minted every turn, as before.
+export async function translateCompletion({ json = {}, access, account = "", sessionKey = "", conversations, signal } = {}) {
   const wantStream = json.stream === true
   const modelId = upstreamId(String(json.model ?? ""))
   const rawTools = Array.isArray(json.tools) ? json.tools : []
@@ -238,6 +250,18 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
   const toolPreamble = buildToolPreamble(tools, toolChoice)
   const toolNames = tools.map((t) => String(t?.function?.name ?? t?.name ?? "")).filter(Boolean)
   const { message, history, title } = splitMessages(json.messages ?? [], toolPreamble)
+
+  // which upstream conversation this turn belongs to: the one our last
+  // reply in this chat was written in when the transcript continues it
+  const messages = Array.isArray(json.messages) ? json.messages : []
+  const scope = conversationScope(account, modelId)
+  const resolved = resolveConversation({ store: conversations, scope, messages, sessionKey })
+  const conversationId = resolved.conversationId || `conversation-${randomUUID()}`
+  // a turn that fails before it commits puts the claimed entry back, so a
+  // retry of the same request still lands in the same conversation
+  const restoreClaimed = () => {
+    if (resolved.claimed && conversations) conversations.restore(resolved.claimed.key, resolved.claimed.entry)
+  }
 
   const id = `chatcmpl-${randomUUID().replace(/-/g, "").slice(0, 24)}`
   let routed = ""
@@ -287,13 +311,25 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
   write({ role: "assistant", content: "" })
 
   let said = false
+  // answered: text has gone out to the client, so this turn is no longer
+  // retryable — the caller's retry carries that partial answer in its own
+  // history and must not also append it to the conversation we claimed.
+  let answered = false
   let firstSeen
   const seen = new Promise((resolve) => {
     firstSeen = resolve
   })
 
+  // the title names the conversation: it is only worth sending on the turn
+  // that opens it, since a later turn would rename a chat someone is in
   const run = (message, fn) => runChat({
-    access, message, history, model: modelId, title, signal,
+    access,
+    message,
+    history,
+    model: modelId,
+    title: resolved.conversationId ? "" : title,
+    conversationId,
+    signal,
     fn,
   })
   const task = run(message, (event) => {
@@ -302,7 +338,10 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
       firstSeen()
     }
     if (event.type === "model") routed = event.model
-    if (event.type === "text" && wantStream && !toolNames.length) write({ content: event.text })
+    if (event.type === "text" && wantStream && !toolNames.length) {
+      answered = true
+      write({ content: event.text })
+    }
   }).then(async (reply) => {
     let parsed = parseToolCalls(reply.text, toolNames)
     if (parsed.invalid) {
@@ -315,11 +354,26 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
     routed = reply.model || routed
     status = reply.status
     if (!parsed.calls.length && !parsed.text) throw emptyAnswer()
+    // remember where this conversation stands for the next turn
+    rememberConversation({
+      store: conversations,
+      scope,
+      messages,
+      reply: replyMessage(parsed.text, parsed.calls),
+      conversationId,
+      sessionKey,
+    })
     return parsed
   })
 
   if (!wantStream) {
-    const parsed = await task
+    let parsed
+    try {
+      parsed = await task
+    } catch (err) {
+      restoreClaimed()
+      throw err
+    }
     const calls = openaiToolCalls(parsed.calls)
     return new Response(
       JSON.stringify({
@@ -343,7 +397,12 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
   }
 
   // Preserve an HTTP error if the upstream fails before its first event.
-  await Promise.race([seen, task])
+  try {
+    await Promise.race([seen, task])
+  } catch (err) {
+    if (!answered) restoreClaimed()
+    throw err
+  }
 
   // the answer is on its way: finish the stream as the run ends
   task.then(
@@ -355,7 +414,10 @@ export async function translateCompletion({ json = {}, access, signal } = {}) {
       write({}, parsed.calls.length ? "tool_calls" : "stop")
       endOut()
     },
-    (err) => failOut(err),
+    (err) => {
+      if (!answered) restoreClaimed()
+      failOut(err)
+    },
   )
 
   return new Response(out, {

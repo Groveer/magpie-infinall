@@ -14,7 +14,7 @@
 // module is the same call, made on demand (an access that turns 401) so
 // a long-lived process survives the token's short life.
 
-import { BASE } from "./base.mjs"
+import { BASE, accountOfAuth } from "./base.mjs"
 import { errorOf, jsonOf, request, REFRESH_TIMEOUT } from "./http.mjs"
 
 // An access is renewed when this much of its life is left.
@@ -197,5 +197,12 @@ export function makeSession(getAuth, { signal } = {}) {
     // renew is the same call magpie's auth.refresh makes, made on demand
     // by the fetch layer when the upstream turns an access away.
     renew,
+
+    // account is who the sign-in belongs to. The conversation store is
+    // namespaced by it, so two accounts on one magpie never continue each
+    // other's upstream conversations.
+    async account() {
+      return accountOfAuth(await fresh())
+    },
   }
 }
