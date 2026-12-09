@@ -257,6 +257,10 @@ export async function translateCompletion({ json = {}, access, account = "", ses
   const scope = conversationScope(account, modelId)
   const resolved = resolveConversation({ store: conversations, scope, messages, sessionKey })
   const conversationId = resolved.conversationId || `conversation-${randomUUID()}`
+  // the conversation has a run going from here until this turn settles: a
+  // request sent beside it (a title, a second tab) must not land a second
+  // run in it, which would interrupt this one (its record then reads 404)
+  const release = conversations?.hold?.(conversationId) ?? (() => {})
   // a turn that fails before it commits puts the claimed entry back, so a
   // retry of the same request still lands in the same conversation
   const restoreClaimed = () => {
@@ -365,6 +369,9 @@ export async function translateCompletion({ json = {}, access, account = "", ses
     })
     return parsed
   })
+  // registered before the stream's own handlers, so the conversation is free
+  // again by the time the client has the end of the answer and asks the next
+  task.then(release, release)
 
   if (!wantStream) {
     let parsed

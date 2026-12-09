@@ -23,6 +23,11 @@ import { fetchCatalog, fetchCredits } from "./chat.mjs"
 import { buildModels } from "./models.mjs"
 import { isChatCompletion, isEmbeddings, translateCompletion } from "./translate.mjs"
 
+// CHAT_HEADER carries magpie's conversation id (chat.headers' sessionID)
+// from our chat.headers hook to our own fetch. It is ours alone: signedFetch
+// reads it and never sends it on, upstream or through the pass-through.
+const CHAT_HEADER = "x-infinall-chat"
+
 // OPTIONS are the switches magpie shows for this provider.
 const OPTIONS = [
   {
@@ -193,6 +198,21 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
   }
 
   return {
+    // chat.headers is the one place magpie tells a plugin which chat a
+    // request is a turn of: the gateway takes X-Magpie-Conversation off the
+    // request and hands it here as sessionID (provider/plugins.go), so the
+    // fetch never sees it. It is passed on to our own fetch in a header of
+    // ours, which signedFetch reads and takes off again.
+    "chat.headers": async (input, output) => {
+      const provider = String(input?.message?.model?.providerID ?? input?.model?.providerID ?? "")
+      if (provider !== PROVIDER && provider !== `${PROVIDER}-plugin`) return
+      const chat = String(input?.sessionID ?? "").trim()
+      if (chat && output && typeof output === "object") {
+        output.headers ??= {}
+        output.headers[CHAT_HEADER] = chat
+      }
+    },
+
     config: async (cfg) => {
       cfg.provider ??= {}
       cfg.provider[PROVIDER] ??= {
@@ -340,6 +360,7 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
 // out: it names one request, so it would key a conversation to a request that
 // never comes again.
 const SESSION_HEADERS = [
+  CHAT_HEADER,
   "x-magpie-conversation",
   "x-magpie-session",
   "session_id",
@@ -407,7 +428,7 @@ async function signedFetch(input, init, session, conversations) {
         try {
           const renewed = await session.renew()
           if (renewed?.access) {
-            return await translateCompletion({ json: parsed, access: renewed.access, account, sessionKey, conversations, signal: init?.signal })
+            return await translateCompletion({ json: parsed, access: renewed.access, account, sessionKey, conversations: conversations(), signal: init?.signal })
           }
         } catch {
           // the renewal failed: hand the original error back
@@ -432,7 +453,25 @@ async function signedFetch(input, init, session, conversations) {
       headers: { "Content-Type": "application/json" },
     })
   }
-  return fetch(input, init)
+  return fetch(...withoutChatHeader(input, init))
+}
+
+// withoutChatHeader takes our own CHAT_HEADER off a request that is passed
+// through to the network: it was only ever meant for signedFetch.
+function withoutChatHeader(input, init) {
+  if (input instanceof Request && input.headers.has(CHAT_HEADER)) {
+    const h = new Headers(input.headers)
+    h.delete(CHAT_HEADER)
+    input = new Request(input, { headers: h })
+  }
+  if (init?.headers) {
+    const h = new Headers(init.headers)
+    if (h.has(CHAT_HEADER)) {
+      h.delete(CHAT_HEADER)
+      init = { ...init, headers: h }
+    }
+  }
+  return [input, init]
 }
 
 export default InfinallPlugin

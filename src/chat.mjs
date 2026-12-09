@@ -52,9 +52,10 @@ export function multipart(fields) {
 // It resolves { status, text, model } when the run is done, and throws when
 // the run failed.
 export async function runChat({ access, message, history = [], model, title = "", timeZone = "", conversationId = "", signal, fn } = {}) {
+  const conversation = String(conversationId || `conversation-${randomUUID()}`)
   const form = multipart({
     message: String(message ?? ""),
-    conversation_id: String(conversationId || `conversation-${randomUUID()}`),
+    conversation_id: conversation,
     model: String(model ?? ""),
     history: JSON.stringify(history ?? []),
     doc_ids: "[]",
@@ -65,33 +66,20 @@ export async function runChat({ access, message, history = [], model, title = ""
     time_zone: String(timeZone ?? ""),
   })
 
-  // a 5xx here is the upstream failing to start the run, not a run: asking
-  // again costs nothing, while refusing the answer costs the whole turn
-  const started = await onceAgain(() =>
-    request(`${BASE}/chat/api/chat`, {
-      method: "POST",
-      key: access,
-      headers: { "Content-Type": form.contentType },
-      body: form.body,
-      timeout: CHAT_TIMEOUT,
-      signal,
-    }),
-  )
-  if (!started.ok) throw errorOf(started.status, started.text, "开始对话")
-
-  const body = jsonOf(started.text)
-  const runId = String(body?.data?.run_id ?? body?.run_id ?? "").trim()
-  if (!runId) {
-    const err = new Error(`对话没有返回 run_id：${reasonOf(started.text) || "响应不是预期的形状"}`)
-    throw err
-  }
+  const runId = await startRun({ access, form, conversation, signal })
 
   let text = ""
   let routedModel = ""
   let status = ""
   const deadline = Date.now() + RUN_WAIT_MS
   let step = 0
+  // A run given up on (the wait ran out, the caller went away, a look
+  // failed) is stopped upstream: left alone it stays live in the
+  // conversation, and the next turn sent there waits behind it with nothing
+  // written — which, once a chat keeps its conversation, is every turn after.
+  try {
   for (;;) {
+    if (signal?.aborted) throw signal.reason ?? new Error("aborted")
     const record = await readRun(access, runId, signal)
     // a look that was turned away for asking too often is not a failure of
     // the run: the service said how long to wait, so wait and look again
@@ -119,9 +107,12 @@ export async function runChat({ access, message, history = [], model, title = ""
       err.signIn = ""
       throw err
     }
-    if (status === "done" || Date.now() >= deadline) break
+    if (ENDED.has(status) || Date.now() >= deadline) break
     await pause(RUN_STEPS[Math.min(step, RUN_STEPS.length - 1)], signal)
     step += 1
+  }
+  } finally {
+    if (!ENDED.has(status)) await stopRun(access, runId)
   }
   fn?.({ type: "run_end", status: status || "ok" })
   fn?.({ type: "done" })
@@ -131,6 +122,85 @@ export async function runChat({ access, message, history = [], model, title = ""
 // readRun reads what the run has said so far. Its content is a prefix of
 // the answer as it is being written, and its status says whether the run
 // is still going.
+// POST_TRIES is how many times a run is asked for before the turn fails.
+const POST_TRIES = 2
+// RETRY_STATUS are the answers to the POST worth asking again after.
+const RETRY_STATUS = new Set([429, 500, 502, 503, 504])
+// MAYBE_STARTED are those after which the run may have started anyway: a
+// gateway gave up waiting (502, 504) or the connection broke (0). The app
+// itself looks for the conversation's live run then rather than posting
+// again — a second POST is a second run in the conversation, which
+// interrupts the first (and the first's record reads 404).
+const MAYBE_STARTED = new Set([0, 502, 504])
+
+// startRun asks the upstream to start the run and answers its run id.
+async function startRun({ access, form, conversation, signal }) {
+  const post = async () => {
+    try {
+      return await request(`${BASE}/chat/api/chat`, {
+        method: "POST",
+        key: access,
+        headers: { "Content-Type": form.contentType },
+        body: form.body,
+        timeout: CHAT_TIMEOUT,
+        signal,
+      })
+    } catch (err) {
+      // a broken connection: the run may or may not have started
+      if (signal?.aborted || err?.status !== 0) throw err
+      return { status: 0, ok: false, text: "", headers: undefined, error: err }
+    }
+  }
+
+  let started
+  for (let i = 0; i < POST_TRIES; i++) {
+    if (i) {
+      if (MAYBE_STARTED.has(started.status)) {
+        const live = await liveRun(access, conversation, signal)
+        if (live) return live
+      }
+      await pause(started.status === 429 ? Math.max(400, waitFor(started)) : 400 * i, signal)
+    }
+    started = await post()
+    if (started.ok || !RETRY_STATUS.has(started.status) && started.status !== 0) break
+  }
+  if (started.status === 0 && started.error) {
+    // one last look: the broken connection may still have started it
+    const live = await liveRun(access, conversation, signal)
+    if (live) return live
+    throw started.error
+  }
+  if (!started.ok) {
+    if (MAYBE_STARTED.has(started.status)) {
+      const live = await liveRun(access, conversation, signal)
+      if (live) return live
+    }
+    throw errorOf(started.status, started.text, "开始对话")
+  }
+
+  const body = jsonOf(started.text)
+  const runId = String(body?.data?.run_id ?? body?.run_id ?? "").trim()
+  if (!runId) throw new Error(`对话没有返回 run_id：${reasonOf(started.text) || "响应不是预期的形状"}`)
+  return runId
+}
+
+// liveRun is the id of the run going now in conversation, as the app's own
+// list of live runs has it, or "" when there is none (or the list can't be
+// read: then the caller asks for a run as it would have).
+export async function liveRun(access, conversation, signal) {
+  try {
+    const res = await request(`${BASE}/chat/api/runs`, { method: "GET", key: access, signal })
+    if (!res.ok) return ""
+    const body = jsonOf(res.text) ?? {}
+    const list = [body?.data?.runs, body?.runs, body?.data, body].find(Array.isArray) ?? []
+    const hit = list.find((r) => r && String(r.conversation_id ?? "") === conversation)
+    return String(hit?.id ?? hit?.run_id ?? "").trim()
+  } catch (err) {
+    if (signal?.aborted) throw err
+    return ""
+  }
+}
+
 async function readRun(access, runId, signal) {
   const res = await onceAgain(() =>
     request(`${BASE}/chat/api/runs/${encodeURIComponent(runId)}`, {
@@ -166,6 +236,33 @@ const pause = (ms, signal) =>
       resolve()
     }, { once: true })
   })
+
+// ENDED are the run states after which nothing more is written: a run in
+// any other state when we stop following it is stopped (stopRun).
+const ENDED = new Set(["done", "error", "failed", "stopped", "interrupted"])
+
+// STOP_TIMEOUT bounds the stop asked on the way out: it must not hold up
+// the error or the answer it follows.
+const STOP_TIMEOUT = 5_000
+
+// stopRun asks the upstream to stop a run, as the app's stop button does
+// (POST /runs/<id>/stop, answered { stopped: true }). It is best effort and
+// never throws: it runs on the way out of a turn that already has its
+// outcome. The caller's signal is not used — it may be the abort that ended
+// the turn.
+export async function stopRun(access, runId) {
+  if (!runId) return false
+  try {
+    const res = await request(`${BASE}/chat/api/runs/${encodeURIComponent(runId)}/stop`, {
+      method: "POST",
+      key: access,
+      timeout: STOP_TIMEOUT,
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
 
 // RUN_WAIT_MS is how long a run is followed before the record is taken as
 // final. A long answer takes minutes to write; giving up early is what made

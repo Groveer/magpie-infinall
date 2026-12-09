@@ -8,6 +8,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- **The chat's id now actually reaches the plugin.** magpie takes `X-Magpie-Conversation` off the
+  request before the plugin's fetch sees it and hands it to the `chat.headers` hook as `sessionID`
+  instead, so the header layer below only ever worked in tests. The plugin now has a `chat.headers`
+  hook that passes that id on to its own fetch in a private `x-infinall-chat` header (never sent
+  upstream, taken off a passed-through request too).
+- **A changing system prompt no longer opens a new conversation every turn.** System and developer
+  messages are left out of the hash chain and the anchors: an agent rebuilds its prompt each turn
+  (date, working directory, tools), and every rebuild broke the chain. The reply anchor now also
+  matches the second turn of a chat (it needed three messages before our reply).
+- **A run given up on is stopped upstream.** When the plugin stopped following a run (the wait ran
+  out, the client went away, a look failed) the run stayed live in the conversation, and once a chat
+  keeps its conversation every later turn queued behind it and came back empty ("没有返回任何内容
+  （run 状态：running）"). The plugin now asks `POST /chat/api/runs/<id>/stop`, as the app's stop
+  button does, whenever a run did not end on its own.
+- **No second run in a conversation that has one going.** A second run sent while the first is still
+  going waits behind it upstream, writing nothing. A conversation is held while its run goes, and a
+  request beside it (a title, a second tab) opens its own. A 502, 504 or broken connection when starting a run no longer posts again
+  blindly: as the app does, the plugin first looks for the conversation's live run in
+  `/chat/api/runs` and follows that one.
+- The retry after a renewed sign-in passed the conversation store's getter instead of the store.
+
 - **A chat keeps one upstream conversation.** Every request used to open a conversation of its own
   (`conversation-<uuid>` minted per turn), and opening conversations is what the account's tighter
   budget counts — so a chat reached 429 after a handful of turns, and parallel requests reached it

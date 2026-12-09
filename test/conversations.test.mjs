@@ -233,3 +233,58 @@ test("the chain is prefix-stable: appending a message keeps earlier hashes", () 
   assert.deepEqual(b.slice(0, a.length), a)
   assert.equal(b.length, a.length + 1)
 })
+
+test("a system prompt that changes every turn does not break the chain", () => {
+  const store = createConversationStore()
+  const first = [
+    { role: "system", content: "prompt at 10:00, cwd /a" },
+    { role: "user", content: "hi" },
+  ]
+  const r1 = resolveConversation({ store, scope, messages: first })
+  assert.equal(r1.conversationId, "")
+  rememberConversation({ store, scope, messages: first, reply: replyMessage(ANSWER), conversationId: "conversation-sys" })
+
+  const second = [
+    { role: "system", content: "prompt at 10:05, cwd /b, new tools" },
+    { role: "user", content: "hi" },
+    { role: "assistant", content: ANSWER },
+    { role: "user", content: "and then?" },
+  ]
+  const r2 = resolveConversation({ store, scope, messages: second })
+  assert.equal(r2.conversationId, "conversation-sys")
+})
+
+test("a conversation with a run going is not handed to a second request", () => {
+  const store = createConversationStore()
+  const first = [{ role: "user", content: "hi" }]
+  rememberConversation({ store, scope, messages: first, reply: replyMessage(ANSWER), conversationId: "conversation-busy", sessionKey: "chat-busy" })
+  const next = [...first, { role: "assistant", content: ANSWER }, { role: "user", content: "more" }]
+
+  const release = store.hold("conversation-busy")
+  assert.equal(store.busy("conversation-busy"), true)
+  // neither the chain nor the chat's own id lands a second run in it
+  const during = resolveConversation({ store, scope, messages: next, sessionKey: "chat-busy" })
+  assert.equal(during.conversationId, "")
+  const beside = resolveConversation({ store, scope, messages: [{ role: "user", content: "title?" }], sessionKey: "chat-busy" })
+  assert.equal(beside.conversationId, "")
+
+  release()
+  release() // a second release does nothing
+  assert.equal(store.busy("conversation-busy"), false)
+  const after = resolveConversation({ store, scope, messages: next, sessionKey: "chat-busy" })
+  assert.equal(after.conversationId, "conversation-busy")
+})
+
+test("chat.headers hands magpie's conversation to our own fetch, for infinall only", async () => {
+  const { default: InfinallPlugin } = await import("../src/index.mjs")
+  const hooks = await InfinallPlugin({}, {})
+  const ask = async (providerID, sessionID) => {
+    const out = { headers: {} }
+    await hooks["chat.headers"]({ sessionID, message: { model: { providerID } } }, out)
+    return out.headers
+  }
+  assert.deepEqual(await ask("infinall", "magpie-abc"), { "x-infinall-chat": "magpie-abc" })
+  assert.deepEqual(await ask("infinall-plugin", "magpie-abc"), { "x-infinall-chat": "magpie-abc" })
+  assert.deepEqual(await ask("openai", "magpie-abc"), {})
+  assert.deepEqual(await ask("infinall", ""), {})
+})

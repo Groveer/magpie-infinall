@@ -91,11 +91,23 @@ export function conversationScope(account, model) {
   return sha(`infinall|${sha(`account:${norm(account)}`)}|${norm(model)}`)
 }
 
+// counted says whether a message is part of the conversation's identity.
+// System (and developer) prompts are not: an agent rebuilds its prompt every
+// turn (the date, the working directory, the tools it has now), and a chain
+// that hashed it broke on every turn — each one a new upstream conversation.
+const UNCOUNTED = new Set(["system", "developer"])
+export const counted = (m) => !UNCOUNTED.has(canonRole(m?.role))
+
 // chainHashes is h[k] = hash of the first k messages under a scope
 // (h[0] = scope). Prefix-stable: an appended turn keeps every earlier hash.
+// A message that isn't counted keeps the hash before it, so h stays indexed
+// by position in messages.
 export function chainHashes(scope, messages) {
   const h = [scope]
-  for (const m of messages ?? []) h.push(sha(`${h[h.length - 1]}\n${canonMessage(m)}`))
+  for (const m of messages ?? []) {
+    const prev = h[h.length - 1]
+    h.push(counted(m) ? sha(`${prev}\n${canonMessage(m)}`) : prev)
+  }
   return h
 }
 
@@ -108,6 +120,10 @@ export const replyAnchor = (scope, reply) => sha(`${scope}|reply|${canonMessage(
 export const tailAnchor = (scope, msgs) =>
   sha(`${scope}|tail|${(msgs ?? []).map(canonMessage).join("\n")}`)
 
+// tailOf is up to three counted messages right before index end: what the
+// tail anchor is taken over, both when it is kept and when it is matched.
+export const tailOf = (messages, end) => (messages ?? []).slice(0, end).filter(counted).slice(-3)
+
 const RESUMABLE = new Set(["user", "tool"])
 
 // findContinuation returns the newest cached entry this conversation
@@ -118,9 +134,15 @@ export function findContinuation(store, hashes, convo = []) {
     if (canonRole(convo[i - 1]?.role) !== "assistant") continue
     if (!store.has?.(hashes[i])) continue
     const delta = convo.slice(i)
-    if (!delta.length || delta.some((m) => !RESUMABLE.has(canonRole(m.role)))) continue
+    if (!delta.length || delta.some((m) => !RESUMABLE.has(canonRole(m.role)) && counted(m))) continue
     const entry = store.take(hashes[i])
-    if (entry) return { index: i, key: hashes[i], entry, delta }
+    if (!entry) continue
+    // a conversation with a run going now is not one to send another to
+    if (store.busy?.(entry.conversationId)) {
+      store.restore(hashes[i], entry)
+      continue
+    }
+    return { index: i, key: hashes[i], entry, delta }
   }
   return undefined
 }
@@ -166,15 +188,18 @@ export function resolveConversation({ store, scope, messages = [], sessionKey = 
     }
   }
 
-  // fuzzy: anchor on our last reply echo and its three predecessors
+  // fuzzy: anchor on our last reply echo and the (counted) messages before it
   const a = lastAssistant(messages)
-  if (a >= 3) {
+  const tail = a >= 1 ? tailOf(messages, a) : []
+  if (tail.length) {
     const rk = replyAnchor(scope, messages[a])
-    const tk = tailAnchor(scope, messages.slice(a - 3, a))
-    const hit = store.findEntry?.((e) => e.replyKey === rk && e.tailKey === tk)
+    const tk = tailAnchor(scope, tail)
+    const hit = store.findEntry?.(
+      (e) => e.replyKey === rk && e.tailKey === tk && !store.busy?.(e.conversationId),
+    )
     if (hit) {
       const delta = messages.slice(a + 1)
-      if (delta.length && delta.every((m) => RESUMABLE.has(canonRole(m.role)))) {
+      if (delta.length && delta.every((m) => RESUMABLE.has(canonRole(m.role)) || !counted(m))) {
         store.take(hit.key)
         return {
           conversationId: hit.entry.conversationId,
@@ -190,7 +215,14 @@ export function resolveConversation({ store, scope, messages = [], sessionKey = 
   if (sessionKey) {
     const sk = sessKey(scope, sessionKey)
     const entry = store.take(sk)
-    if (entry) return { conversationId: entry.conversationId, claimed: { key: sk, entry }, hashes, scope }
+    if (entry && store.busy?.(entry.conversationId)) {
+      // the chat's conversation has a run going (a request sent beside the
+      // turn, or a turn the chain already placed there): a second run in it
+      // would cut the first off, and its record would read 404
+      store.restore(sk, entry)
+    } else if (entry) {
+      return { conversationId: entry.conversationId, claimed: { key: sk, entry }, hashes, scope }
+    }
   }
 
   return { conversationId: "", claimed: undefined, hashes, scope }
@@ -207,7 +239,7 @@ export function rememberConversation({ store, scope, messages = [], reply, conve
   store.set(key, {
     conversationId,
     replyKey: replyAnchor(scope, reply),
-    tailKey: tailAnchor(scope, messages.slice(-3)),
+    tailKey: tailAnchor(scope, tailOf(messages, messages.length)),
   })
   if (sessionKey) store.set(sessKey(scope, sessionKey), { conversationId })
 }
@@ -240,6 +272,10 @@ export function createConversationStore({
   // a stale copy of the file — from before the claim — cannot resurrect a
   // used entry.
   const gone = new Map()
+  // inUse counts the runs going in each conversation, in this instance's
+  // memory only: the app keeps one live run per conversation, and a second
+  // sent while the first runs interrupts it.
+  const inUse = new Map()
 
   const entryOf = (v) => ({
     conversationId: v.conversationId,
@@ -334,6 +370,22 @@ export function createConversationStore({
 
   const store = {
     has: (key) => !!live(key),
+    // busy says whether a run is going in conversationId now.
+    busy: (conversationId) => (inUse.get(conversationId) ?? 0) > 0,
+    // hold marks conversationId as having a run going, until the release it
+    // returns is called (once; later calls do nothing).
+    hold(conversationId) {
+      if (!conversationId) return () => {}
+      inUse.set(conversationId, (inUse.get(conversationId) ?? 0) + 1)
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        const n = (inUse.get(conversationId) ?? 1) - 1
+        if (n > 0) inUse.set(conversationId, n)
+        else inUse.delete(conversationId)
+      }
+    },
     // findEntry returns the first live entry matching pred, without claiming it.
     findEntry(pred) {
       for (const [key, v] of map) {

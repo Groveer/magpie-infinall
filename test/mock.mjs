@@ -59,6 +59,9 @@ export async function startMock({
   grows = false,
   throttleRun = false,
   failOnce = [],
+  // hangs: a run that never writes and never ends until it is stopped, as
+  // the upstream's runs sometimes do
+  hangs = false,
 } = {}) {
   // paths that answer a 500 on the first look only: the upstream does that
   // now and then, and the plugin asks again
@@ -236,9 +239,29 @@ export async function startMock({
           return
         }
         const runId = `run-${randomUUID()}`
-        runs.set(runId, { answer: answers.length > 1 ? answers.shift() : answers[0], looks: 0 })
+        const conv = String(body ?? "").match(/name="conversation_id"\r\n\r\n([^\r]*)/)?.[1] ?? ""
+        runs.set(runId, { answer: answers.length > 1 ? answers.shift() : answers[0], looks: 0, conv, stopped: false, done: false })
         res.writeHead(200, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ data: { run_id: runId } }))
+        return
+      }
+
+      // the live runs, as the app lists them: one entry per run still going
+      if (path === "/api/v1/chat/api/runs" && req.method === "GET") {
+        const live = [...runs].filter(([, r]) => !r.stopped && !r.done)
+          .map(([id, r]) => ({ id, conversation_id: r.conv, assistant_seq: 1 }))
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ runs: live }))
+        return
+      }
+
+      // the app's stop button
+      const stopOne = path.match(/^\/api\/v1\/chat\/api\/runs\/([^/]+)\/stop$/)
+      if (stopOne && req.method === "POST") {
+        const run = runs.get(stopOne[1])
+        if (run) run.stopped = true
+        res.writeHead(201, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ stopped: !!run }))
         return
       }
 
@@ -258,6 +281,12 @@ export async function startMock({
         const part = grows ? Math.min(run.looks, GROW_LOOKS) : GROW_LOOKS
         const written = run.answer.slice(0, Math.ceil((run.answer.length * part) / GROW_LOOKS))
         const done = part >= GROW_LOOKS
+        if (run.stopped || hangs) {
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ id, conversation_id: run.conv, status: run.stopped ? "stopped" : "running", assistant_seq: 1, content: "", model: null }))
+          return
+        }
+        if (done) run.done = true
         res.writeHead(200, { "Content-Type": "application/json" })
         res.end(
           JSON.stringify({
@@ -296,6 +325,9 @@ export async function startMock({
     setRotated(v) {
       rotated = v
       current = REFRESH
+    },
+    setHangs(v) {
+      hangs = v
     },
     stop: () => new Promise((resolve) => server.close(resolve)),
   }
