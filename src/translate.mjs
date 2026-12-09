@@ -16,10 +16,11 @@
 // Plain chat text streams as it arrives. With tools enabled, hold the
 // reply until all its calls are complete so a retry cannot repeat a call.
 //
-// The system message and the tool preamble are folded into the message
-// that is sent, never into the history: OpenAI resends the system prompt
-// and the tools on every request, so the upstream reads them from the
-// current turn alone.
+// The tool preamble is folded into the message that is sent, every turn.
+// The system message is folded into it on the turn that opens the upstream
+// conversation and whenever it changes; on the turns between, the
+// conversation already has it, and it rides on the first user turn of the
+// history instead of being repeated in every message.
 
 import { randomUUID } from "node:crypto"
 import { PROVIDER } from "./base.mjs"
@@ -29,6 +30,7 @@ import {
   rememberConversation,
   replyMessage,
   resolveConversation,
+  systemKeyOf,
 } from "./conversations.mjs"
 
 // ---- message folding ---------------------------------------------------------
@@ -42,20 +44,21 @@ import {
 // preamble) are folded into the message that is sent. Assistant messages
 // are rendered back as "[Tool call: …]"; tool results as "[Tool result
 // from NAME]: …", which the upstream reads as user text.
-export function splitMessages(messages = [], toolPreamble = "") {
+//
+// carrySystem false is a turn of a conversation that already has this
+// system prompt upstream: the message is sent without it, so the chat does
+// not show (and the upstream does not store) the whole prompt again on
+// every turn. It moves to the first user turn of the history instead — where
+// the conversation got it — so an upstream that reads the history still
+// has it.
+export function splitMessages(messages = [], toolPreamble = "", { carrySystem = true } = {}) {
   const list = Array.isArray(messages) ? messages : []
   let system = ""
   const turns = []
 
   for (const m of list) {
     const role = String(m?.role ?? "")
-    const content = m?.content ?? ""
-    const text =
-      typeof content === "string"
-        ? content
-        : Array.isArray(content)
-          ? content.map((p) => (p?.type === "text" ? p.text ?? "" : p?.text ?? "")).join("")
-          : ""
+    const text = contentText(m?.content ?? "")
     if (role === "system") {
       system = [system, text].filter(Boolean).join("\n")
       continue
@@ -82,17 +85,45 @@ export function splitMessages(messages = [], toolPreamble = "") {
   }
 
   const last = turns[turns.length - 1]
+  let history = last ? turns.slice(0, -1) : turns
+  const firstUser = history.findIndex((h) => h.role === "user")
+  const titleText = history[firstUser]?.content
+  // the system stays with the message when there is no earlier user turn
+  // to carry it: a conversation always has it somewhere
+  const inHistory = !carrySystem && !!system && firstUser >= 0
+  if (inHistory) {
+    history = history.map((h, i) => (i === firstUser ? { ...h, content: [system, h.content].filter(Boolean).join("\n\n") } : h))
+  }
   // End the active turn with the relay format so it is easy for the model
   // to distinguish from the client's usual tool syntax.
-  const message = [system, last?.role === "user" ? last.content : "", toolPreamble]
+  const message = [inHistory ? "" : system, last?.role === "user" ? last.content : "", toolPreamble]
     .filter(Boolean).join("\n\n") || (last ? "Continue." : "Hello.")
-  const history = last ? turns.slice(0, -1) : turns
-  const titleSource = (history.find((h) => h.role === "user")?.content ?? message ?? "").replace(/\s+/g, " ").trim()
+  const titleSource = (titleText ?? message ?? "").replace(/\s+/g, " ").trim()
   return {
     message,
     history,
     title: titleSource.slice(0, 60),
+    system,
   }
+}
+
+// contentText reads a message's content as text: a string, or the text
+// parts of a content array.
+const contentText = (content) =>
+  typeof content === "string"
+    ? content
+    : Array.isArray(content)
+      ? content.map((p) => (p?.type === "text" ? p.text ?? "" : p?.text ?? "")).join("")
+      : ""
+
+// systemOf is the system prompt splitMessages folds: every system message's
+// text, in order.
+export function systemOf(messages = []) {
+  return (Array.isArray(messages) ? messages : [])
+    .filter((m) => String(m?.role ?? "") === "system")
+    .map((m) => contentText(m?.content ?? ""))
+    .filter(Boolean)
+    .join("\n")
 }
 
 // ---- the tool-call shim ------------------------------------------------------
@@ -249,14 +280,18 @@ export async function translateCompletion({ json = {}, access, account = "", ses
   const tools = toolChoice === "none" ? [] : rawTools
   const toolPreamble = buildToolPreamble(tools, toolChoice)
   const toolNames = tools.map((t) => String(t?.function?.name ?? t?.name ?? "")).filter(Boolean)
-  const { message, history, title } = splitMessages(json.messages ?? [], toolPreamble)
-
   // which upstream conversation this turn belongs to: the one our last
   // reply in this chat was written in when the transcript continues it
   const messages = Array.isArray(json.messages) ? json.messages : []
   const scope = conversationScope(account, modelId)
   const resolved = resolveConversation({ store: conversations, scope, messages, sessionKey })
   const conversationId = resolved.conversationId || `conversation-${randomUUID()}`
+  // the system prompt goes with the message on the turn that opens the
+  // conversation and whenever it has changed since; otherwise the
+  // conversation already has it
+  const systemKey = systemKeyOf(systemOf(messages))
+  const carrySystem = !resolved.conversationId || resolved.claimed?.entry?.systemKey !== systemKey
+  const { message, history, title } = splitMessages(messages, toolPreamble, { carrySystem })
   // the conversation has a run going from here until this turn settles: a
   // request sent beside it (a title, a second tab) must not land a second
   // run in it, which would interrupt this one (its record then reads 404)
@@ -366,6 +401,7 @@ export async function translateCompletion({ json = {}, access, account = "", ses
       reply: replyMessage(parsed.text, parsed.calls),
       conversationId,
       sessionKey,
+      systemKey,
     })
     return parsed
   })

@@ -56,6 +56,28 @@ test("splitMessages folds the system message into the last user turn", () => {
   assert.ok(title.includes("Hi"))
 })
 
+test("splitMessages leaves the system out of the message when the conversation has it", () => {
+  const { message, history, title, system } = splitMessages([
+    { role: "system", content: "You are terse." },
+    { role: "user", content: "Hi" },
+    { role: "assistant", content: "Hello." },
+    { role: "user", content: "How are you?" },
+  ], "relay instructions", { carrySystem: false })
+  assert.equal(system, "You are terse.")
+  assert.equal(message, "How are you?\n\nrelay instructions", "the tool preamble still goes every turn")
+  assert.equal(history[0].content, "You are terse.\n\nHi", "the system rides on the first user turn")
+  assert.equal(title, "Hi", "and the title is the user's own words")
+})
+
+test("splitMessages keeps the system in the message when no earlier user turn can carry it", () => {
+  const { message, history } = splitMessages([
+    { role: "system", content: "You are terse." },
+    { role: "user", content: "Hi" },
+  ], "", { carrySystem: false })
+  assert.equal(message, "You are terse.\n\nHi")
+  assert.deepEqual(history, [])
+})
+
 test("splitMessages renders assistant tool_calls and tool results", () => {
   const { history, message } = splitMessages([
     { role: "user", content: "hi" },

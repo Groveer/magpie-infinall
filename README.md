@@ -48,7 +48,7 @@ Every model the account's catalog lists, under the Infinall provider:
 
 Infinall's chat upstream has no native tool channel and no system role, so the translation layer:
 
-- folds the system message into the first user turn,
+- folds the system message into the message of the turn that opens the conversation (and of any turn where it changed); in between it rides on the first user turn of the history rather than being repeated,
 - asks the model to write fenced ` ```tool_call ` blocks in its answer and parses them back into OpenAI `tool_calls` (the same shim the community's infinall-bridge uses). The preamble has to say outright that emitting a block *is* calling the tool — told less, the model answers that it has no tools;
 - reads the run through its record (`GET /chat/api/runs/<id>`), which grows as the model writes, and
   hands on only what is new — the run's own event stream is not usable for a long answer (it drops

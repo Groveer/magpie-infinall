@@ -232,7 +232,11 @@ export function resolveConversation({ store, scope, messages = [], sessionKey = 
 // request (whose transcript echoes our reply) continues it. A session-keyed
 // entry is rewritten every turn: aggressive client-side compaction cannot
 // cut it loose from the chat.
-export function rememberConversation({ store, scope, messages = [], reply, conversationId, sessionKey = "" }) {
+//
+// systemKey (systemKeyOf) is the system prompt the conversation already
+// has upstream: the next turn leaves it out of its message when it has not
+// changed, so it is not repeated on every turn of the chat.
+export function rememberConversation({ store, scope, messages = [], reply, conversationId, sessionKey = "", systemKey = "" }) {
   if (!store || !conversationId) return
   const hashes = chainHashes(scope, messages)
   const key = extendHash(hashes[hashes.length - 1], reply)
@@ -240,9 +244,14 @@ export function rememberConversation({ store, scope, messages = [], reply, conve
     conversationId,
     replyKey: replyAnchor(scope, reply),
     tailKey: tailAnchor(scope, tailOf(messages, messages.length)),
+    systemKey: systemKey || undefined,
   })
-  if (sessionKey) store.set(sessKey(scope, sessionKey), { conversationId })
+  if (sessionKey) store.set(sessKey(scope, sessionKey), { conversationId, systemKey: systemKey || undefined })
 }
+
+// systemKeyOf names a system prompt by its hash, so the store can tell
+// whether it changed without keeping its text. "" is no system prompt.
+export const systemKeyOf = (system) => (system ? sha(`system|${system}`) : "")
 
 // defaultStateDir is where the on-disk copy lives. INFINALL_STATE_DIR
 // overrides it (tests point it at a temp directory).
@@ -281,6 +290,7 @@ export function createConversationStore({
     conversationId: v.conversationId,
     replyKey: typeof v.replyKey === "string" ? v.replyKey : undefined,
     tailKey: typeof v.tailKey === "string" ? v.tailKey : undefined,
+    systemKey: typeof v.systemKey === "string" ? v.systemKey : undefined,
   })
   const usable = (v) =>
     !!v && typeof v.conversationId === "string" && Number.isFinite(v.at) && now() - v.at <= ttlMs
@@ -343,6 +353,7 @@ export function createConversationStore({
             at: v.at,
             replyKey: v.entry.replyKey,
             tailKey: v.entry.tailKey,
+            systemKey: v.entry.systemKey,
           }
         }
         const removed = {}

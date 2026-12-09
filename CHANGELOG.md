@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- **The system prompt is no longer repeated on every turn.** It was folded into every message sent,
+  so each turn of a chat showed (and the upstream stored) the whole prompt again. It now goes with
+  the message on the turn that opens the conversation and whenever it changes; on the turns between,
+  it rides on the first user turn of the history. The conversation store keeps a hash of the prompt
+  it last sent (`systemKey`), never its text.
 - **The chat's id now actually reaches the plugin.** magpie takes `X-Magpie-Conversation` off the
   request before the plugin's fetch sees it and hands it to the `chat.headers` hook as `sessionID`
   instead, so the header layer below only ever worked in tests. The plugin now has a `chat.headers`
