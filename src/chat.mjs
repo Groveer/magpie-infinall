@@ -12,6 +12,11 @@ import { randomUUID } from "node:crypto"
 import { BASE, CREDITS, modelsURL } from "./base.mjs"
 import { CHAT_TIMEOUT, errorOf, jsonOf, onceAgain, reasonOf, request, waitFor } from "./http.mjs"
 
+// What a 401/403 on these calls turned away: the access JWT they carry, not
+// the refresh_token (which only /auth/refresh sees). The fetch layer renews
+// and tries once more before the error reaches anyone.
+const ACCESS_REJECTED = { rejected: "access token 无效或已过期" }
+
 // multipart builds a multipart/form-data body and its Content-Type. Every
 // field is sent as text, as the SPA sends them.
 export function multipart(fields) {
@@ -175,11 +180,16 @@ async function startRun({ access, form, conversation, signal }) {
       const live = await liveRun(access, conversation, signal)
       if (live) return live
     }
-    throw errorOf(started.status, started.text, "开始对话")
+    throw errorOf(started.status, started.text, "开始对话", ACCESS_REJECTED)
   }
 
   const body = jsonOf(started.text)
-  const runId = String(body?.data?.run_id ?? body?.run_id ?? "").trim()
+  // run_id is what the app answers; runId / id are read too, as other
+  // clients of the same endpoint have seen them
+  const runId = String(
+    body?.data?.run_id ?? body?.data?.runId ?? body?.data?.id ??
+    body?.run_id ?? body?.runId ?? body?.id ?? "",
+  ).trim()
   if (!runId) throw new Error(`对话没有返回 run_id：${reasonOf(started.text) || "响应不是预期的形状"}`)
   return runId
 }
@@ -216,7 +226,7 @@ async function readRun(access, runId, signal) {
     // service named is handed up to the loop, which looks again after it
     return { throttled: true, wait: waitFor(res), content: "", status: "", model: "", error: "" }
   }
-  if (!res.ok) throw errorOf(res.status, res.text, "读取对话状态")
+  if (!res.ok) throw errorOf(res.status, res.text, "读取对话状态", ACCESS_REJECTED)
   const body = jsonOf(res.text) ?? {}
   const data = body.data ?? body
   return {
@@ -287,7 +297,7 @@ export async function fetchCatalog({ access, which = "chat", signal } = {}) {
       signal,
     }),
   )
-  if (!res.ok) throw errorOf(res.status, res.text, "读取模型列表")
+  if (!res.ok) throw errorOf(res.status, res.text, "读取模型列表", ACCESS_REJECTED)
   const body = jsonOf(res.text)
   // the catalog is keyed by kind: chat lists under models, image under image
   const list = Array.isArray(body?.data) ? body.data

@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- **A refresh_token rotated in the refresh answer's body is kept.** A renewal read the rotated
+  cookie off `Set-Cookie` only; one handed back as `data.refreshToken` was lost, the spent cookie
+  was kept in its place, and the next renewal signed the account out. The login already read both;
+  the renewal now does too.
+- **A run id under `runId` or `id` is followed.** The chat answer was read for `run_id` only, and any
+  other key failed the turn with "对话没有返回 run_id".
+- **A rejected access is called one.** A 401/403 on the chat, the run record or the catalog said the
+  refresh_token was invalid, though those calls carry the access JWT; it now says the access token
+  was turned away (the account is still renewed and the request tried once more).
 - **The system prompt is no longer repeated on every turn.** It was folded into every message sent,
   so each turn of a chat showed (and the upstream stored) the whole prompt again. It now goes with
   the message on the turn that opens the conversation and whenever it changes; on the turns between,

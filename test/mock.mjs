@@ -62,6 +62,11 @@ export async function startMock({
   // hangs: a run that never writes and never ends until it is stopped, as
   // the upstream's runs sometimes do
   hangs = false,
+  // rotateInBody: a rotated refresh_token comes back as data.refreshToken
+  // in the refresh answer's body instead of in Set-Cookie
+  rotateInBody = false,
+  // runIdKey: the key the chat answer names its run under (data.<key>)
+  runIdKey = "run_id",
 } = {}) {
   // paths that answer a 500 on the first look only: the upstream does that
   // now and then, and the plugin asks again
@@ -193,9 +198,11 @@ export async function startMock({
         }
         const headers = { "Content-Type": "application/json" }
         const turned = rotate()
-        if (turned) headers["Set-Cookie"] = `refresh_token=${turned}; Path=/; HttpOnly`
+        const data = { accessToken: makeJwt() }
+        if (turned && rotateInBody) data.refreshToken = turned
+        else if (turned) headers["Set-Cookie"] = `refresh_token=${turned}; Path=/; HttpOnly`
         res.writeHead(200, headers)
-        res.end(JSON.stringify({ data: { accessToken: makeJwt() } }))
+        res.end(JSON.stringify({ data }))
         return
       }
 
@@ -242,7 +249,7 @@ export async function startMock({
         const conv = String(body ?? "").match(/name="conversation_id"\r\n\r\n([^\r]*)/)?.[1] ?? ""
         runs.set(runId, { answer: answers.length > 1 ? answers.shift() : answers[0], looks: 0, conv, stopped: false, done: false })
         res.writeHead(200, { "Content-Type": "application/json" })
-        res.end(JSON.stringify({ data: { run_id: runId } }))
+        res.end(JSON.stringify({ data: { [runIdKey]: runId } }))
         return
       }
 
@@ -328,6 +335,12 @@ export async function startMock({
     },
     setHangs(v) {
       hangs = v
+    },
+    setRotateInBody(v) {
+      rotateInBody = v
+    },
+    setRunIdKey(k) {
+      runIdKey = k
     },
     stop: () => new Promise((resolve) => server.close(resolve)),
   }

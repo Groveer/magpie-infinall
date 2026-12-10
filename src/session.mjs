@@ -151,7 +151,12 @@ export function makeSession(getAuth, { signal } = {}) {
         err.signIn = "expired"
         throw err
       }
-      const rotated = newRefresh(res.headers)
+      // the rotated cookie comes back in Set-Cookie, or in the body as
+      // data.refreshToken (the login answer does the same, login.mjs): a
+      // rotation read from neither is lost, and the spent cookie kept in its
+      // place signs the account out on the next renewal
+      const rotated = newRefresh(res.headers) ||
+        String(body?.data?.refreshToken ?? body?.data?.refresh_token ?? body?.refreshToken ?? "").trim()
       if (rotated) rotatedRefresh = rotated
       const out = {
         refresh: rotated || presented,
