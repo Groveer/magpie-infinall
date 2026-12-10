@@ -20,7 +20,7 @@ import { jsonOf } from "./http.mjs"
 import { checkAccount, normalizeCode, normalizeEmail, normalizePassword, sendCode, signIn, verifyCode } from "./login.mjs"
 import { jwtExp, makeSession } from "./session.mjs"
 import { creditWindow, fetchCatalog, fetchCredits, fetchGranted } from "./chat.mjs"
-import { buildModels } from "./models.mjs"
+import { buildModels, locked } from "./models.mjs"
 import { isChatCompletion, isEmbeddings, translateCompletion } from "./translate.mjs"
 
 // CHAT_HEADER carries magpie's conversation id (chat.headers' sessionID)
@@ -319,7 +319,8 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
         const { access } = await session.now()
         const catalog = await fetchCatalog({ access, which: "chat", signal })
         const count = catalog.models.length
-        return { message: `账户当前列出 ${count} 个对话模型` }
+        const shut = catalog.models.filter(locked).length
+        return { message: `账户当前列出 ${count} 个对话模型${shut ? `，其中 ${shut} 个当前套餐未解锁` : ""}` }
       },
 
       options: OPTIONS,
@@ -355,7 +356,13 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
           err.signIn = ""
           throw err
         }
-        return buildModels(records, { baseURL: BASE, account })
+        const models = buildModels(records, { baseURL: BASE, account })
+        if (!Object.keys(models).length) {
+          const err = new Error(`${account} 列出的 ${records.length} 个模型当前套餐都未解锁`)
+          err.signIn = ""
+          throw err
+        }
+        return models
       },
     },
   }

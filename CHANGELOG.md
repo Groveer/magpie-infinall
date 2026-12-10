@@ -30,6 +30,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **The chat's own rate-limit reset is waited out.** A 429 was read for `x-ratelimit-reset` only; the
   chat counts against the "expensive" budget, which names its reset in
   `x-ratelimit-reset-expensive`. Both are read and the longer is waited.
+- **A model the plan has not opened is not listed.** The catalog lists every model with a `locked`
+  flag, and a turn sent to a locked one is turned away upstream; the models hook now leaves those
+  out (and says so when it leaves none), and the scan action counts them.
 - **A 402 says the credit ran out.** It fell through to a bare status; it now says the account's
   credits are not enough, and signs nothing out.
 - **The system prompt is no longer repeated on every turn.** It was folded into every message sent,

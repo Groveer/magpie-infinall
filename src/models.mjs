@@ -68,13 +68,21 @@ export function entryOf(model, { baseURL = "", account = "" } = {}) {
   }
 }
 
+// locked says a catalog entry is one the account's plan does not open: the
+// catalog lists every model with `locked`, and a turn sent to a locked one
+// is turned away upstream.
+export function locked(entry) {
+  return entry?.locked === true || entry?.locked === "true"
+}
+
 // buildModels is the models hook's answer: the models the account's
-// catalogs list, keyed by id. baseURL is the account's translation layer
+// catalogs list and its plan opens (a locked one is left out), keyed by id. baseURL is the account's translation layer
 // base (the loader's baseURL). records is the merged chat + image
 // catalog entries.
 export function buildModels(records, { baseURL = "", account = "" } = {}) {
   const out = {}
   for (const entry of records ?? []) {
+    if (locked(entry)) continue
     const which = String(entry?.kind === "image" ? "image" : "chat")
     const model = normalizeModel(entry, which)
     if (!model) continue

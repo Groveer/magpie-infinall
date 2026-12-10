@@ -11,7 +11,7 @@ import {
   streamChunk,
   upstreamId,
 } from "../src/translate.mjs"
-import { buildModels, entryOf, normalizeModel } from "../src/models.mjs"
+import { buildModels, entryOf, locked, normalizeModel } from "../src/models.mjs"
 import { jwtExp, makeSession, newRefresh } from "../src/session.mjs"
 import { codeError, loginError, normalizeCode, normalizeEmail, normalizePassword } from "../src/login.mjs"
 import { errorOf, onceAgain, waitFor } from "../src/http.mjs"
@@ -207,6 +207,17 @@ test("buildModels lists the merged catalog, keyed by id", () => {
   assert.ok(out["gpt-image-2"])
   assert.equal(out["gpt-image-2"].capabilities.output.image, true)
   assert.equal(out["claude-opus-5-5"].api.url, "https://x/api/v1")
+})
+
+test("buildModels leaves out a model the plan has not opened", () => {
+  const out = buildModels([
+    { id: "claude-opus-5-5", locked: false },
+    { id: "gpt-6.2-sol", locked: true },
+    { id: "FW-GLM-5.3" },
+  ])
+  assert.deepEqual(Object.keys(out).sort(), ["FW-GLM-5.3", "claude-opus-5-5"])
+  assert.equal(locked({ locked: "true" }), true, "a flag sent as a string too")
+  assert.equal(locked({}), false, "no flag is an open model")
 })
 
 test("jwtExp reads a JWT's expiry", () => {
