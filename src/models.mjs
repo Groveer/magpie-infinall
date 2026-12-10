@@ -10,7 +10,12 @@
 import { NPM, PROVIDER_NAME } from "./base.mjs"
 
 const REASONING = /(^|[-_/])(r1|qwq|thinking|reasoner|reason|o1|o3|o4|deepseek-r)/i
-const VISION = /(^|[-_/])(vl|vision|omni|multimodal|4o|4-1|image-preview|pixtral|llava)/i
+// The modalities a model takes, written out in full. magpie takes input.image
+// as said only when it is a boolean; a model that leaves it out is looked up
+// by its bare id on models.dev, where claude-opus-5-5 and its kin take
+// images. The translation layer sends text only (an image part is dropped,
+// translate.mjs), so every model says so.
+const TEXT_ONLY = { text: true, image: false, audio: false, video: false, pdf: false }
 
 // normalizeModel reads a catalog entry as the plugin lists it.
 //   { id, name, kind, vision, context, output, created }
@@ -40,17 +45,16 @@ export function entryOf(model, { baseURL = "", account = "" } = {}) {
   const limit = {}
   if (model.context > 0) limit.context = model.context
   if (model.output > 0) limit.output = model.output
-  const vision = kind === "chat" && (model.vision === true || VISION.test(model.id))
   const capabilities =
     kind === "image"
-      ? { temperature: false, input: { text: true }, output: { image: true } }
+      ? { temperature: false, attachment: false, input: { ...TEXT_ONLY }, output: { ...TEXT_ONLY, text: false, image: true } }
       : {
           temperature: true,
           toolcall: true, // the translation layer's tool-call shim
           reasoning: REASONING.test(model.id),
-          attachment: vision,
-          input: { text: true, ...(vision ? { image: true } : {}) },
-          output: { text: true },
+          attachment: false,
+          input: { ...TEXT_ONLY },
+          output: { ...TEXT_ONLY },
         }
   const release = model.created > 0 ? new Date(model.created * 1000) : null
   return {

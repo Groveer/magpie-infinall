@@ -15,6 +15,7 @@ import { buildModels, entryOf, normalizeModel } from "../src/models.mjs"
 import { jwtExp, makeSession, newRefresh } from "../src/session.mjs"
 import { codeError, loginError, normalizeCode, normalizeEmail, normalizePassword } from "../src/login.mjs"
 import { errorOf, onceAgain, waitFor } from "../src/http.mjs"
+import { creditWindow } from "../src/chat.mjs"
 
 test("errorOf reads an HTML 403 as a gateway block, not a sign-out", () => {
   const err = errorOf(403, "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01//EN\"><HTML><HEAD><TITLE>ERROR: The request could not be satisfied</TITLE>", "续期 refresh_token")
@@ -95,6 +96,34 @@ test("waitFor takes the wait the service named, within reason", () => {
   assert.equal(said({ "Retry-After": "0" }), 500, "never a stall under half a second")
   assert.equal(said({ "Retry-After": "600" }), 30_000, "never a wait past half a minute")
   assert.equal(said({}), 2000, "and a plain wait when nothing was said")
+  assert.equal(said({ "x-ratelimit-reset-expensive": "20" }), 20_000, "the chat's own budget names its reset")
+  assert.equal(said({ "x-ratelimit-reset-expensive": "20", "x-ratelimit-reset": "5" }), 20_000, "and the longer reset is waited out")
+})
+
+test("errorOf names a 402 as credit run out, and signs nothing out", () => {
+  const err = errorOf(402, JSON.stringify({ message: "insufficient credits" }), "开始对话")
+  assert.match(err.message, /credits 不足（HTTP 402）/)
+  assert.equal(err.signIn, "")
+})
+
+test("entryOf says every modality as a boolean, and takes no attachment", () => {
+  const chat = entryOf(normalizeModel({ id: "claude-opus-5-5", vision: true }))
+  assert.equal(chat.capabilities.attachment, false)
+  assert.deepEqual(chat.capabilities.input, { text: true, image: false, audio: false, video: false, pdf: false })
+  const image = entryOf(normalizeModel({ id: "gpt-image-2" }, "image"))
+  assert.equal(image.capabilities.input.image, false)
+  assert.equal(image.capabilities.output.image, true)
+})
+
+test("creditWindow tells a share of the grants, or only words without one", () => {
+  assert.deepEqual(creditWindow({ balance: 250, granted: 1000 }), {
+    name: "credits", used: 75, amount: 750, limit: 1000, unit: "credits", display: "剩 250 / 1,000 credits",
+  })
+  assert.ok(creditWindow({ balance: -100, granted: 1000 }).used > 100, "a negative balance is over the limit")
+  const words = creditWindow({ balance: 1000, granted: 0 })
+  assert.equal(words.used, undefined, "no grant, no share")
+  assert.equal(words.limit, undefined)
+  assert.equal(creditWindow({ balance: NaN }), undefined)
 })
 
 test("parseToolCalls pulls tool_call blocks out of an answer", () => {

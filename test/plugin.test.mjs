@@ -296,7 +296,13 @@ test("the turns of one chat continue one conversation", async () => {
 test("the usage card reads the account's credit", async () => {
   const got = await runOne({}, "usage")
   assert.ok(got.usage.user, "the card names the account")
-  assert.equal(got.usage.credits, "1000", "the balance is the account's total")
+  assert.equal(got.usage.balance, "1,000 credits", "the balance is the account's total, under the card's own field")
+  assert.equal(got.usage.credits, undefined, "no field the card does not read")
+  const [window] = got.usage.windows ?? []
+  assert.ok(window, "a window routing can read")
+  assert.equal(window.limit, 1500, "the grants are the limit")
+  assert.equal(window.amount, 500, "the credit spent")
+  assert.equal(window.used, 33.33, "used is a share, not a count")
   assert.ok(!got.usage.error, got.usage.error)
 })
 

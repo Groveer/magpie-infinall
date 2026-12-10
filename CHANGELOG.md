@@ -17,6 +17,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **A rejected access is called one.** A 401/403 on the chat, the run record or the catalog said the
   refresh_token was invalid, though those calls carry the access JWT; it now says the access token
   was turned away (the account is still renewed and the request tried once more).
+- **The usage card reads the credit, and routing can weigh it.** `auth.usage` answered the balance
+  under `credits`, a field the card does not read, and with no window, so routing counted the account
+  as one never read. It now answers `balance` ("1,000 credits") and a `credits` window whose `used`
+  is the share spent of the credit granted (the sum of the `grant` rows on
+  `GET /credits/transactions`), with `amount`/`limit` beside it. With no grant to measure against the
+  window says the balance in words only.
+- **Every model says what it takes, as booleans.** A model's `input` named `text` only, so magpie
+  looked the rest up by the bare id on models.dev and took claude-opus-5-5 and its kin for image
+  readers, though the translation layer drops an image part. Every modality is now written out
+  (`text: true`, the rest `false`) and `attachment` is `false`.
+- **The chat's own rate-limit reset is waited out.** A 429 was read for `x-ratelimit-reset` only; the
+  chat counts against the "expensive" budget, which names its reset in
+  `x-ratelimit-reset-expensive`. Both are read and the longer is waited.
+- **A 402 says the credit ran out.** It fell through to a bare status; it now says the account's
+  credits are not enough, and signs nothing out.
 - **The system prompt is no longer repeated on every turn.** It was folded into every message sent,
   so each turn of a chat showed (and the upstream stored) the whole prompt again. It now goes with
   the message on the turn that opens the conversation and whenever it changes; on the turns between,

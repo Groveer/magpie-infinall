@@ -19,7 +19,7 @@ import { createConversationStore, defaultStateDir } from "./conversations.mjs"
 import { jsonOf } from "./http.mjs"
 import { checkAccount, normalizeCode, normalizeEmail, normalizePassword, sendCode, signIn, verifyCode } from "./login.mjs"
 import { jwtExp, makeSession } from "./session.mjs"
-import { fetchCatalog, fetchCredits } from "./chat.mjs"
+import { creditWindow, fetchCatalog, fetchCredits, fetchGranted } from "./chat.mjs"
 import { buildModels } from "./models.mjs"
 import { isChatCompletion, isEmbeddings, translateCompletion } from "./translate.mjs"
 
@@ -293,7 +293,15 @@ export const InfinallPlugin = async (input = {}, options = {}) => {
           const { access } = await session.now()
           const credits = await fetchCredits({ access, signal })
           const result = { user: account, actions }
-          if (credits.balance !== undefined) result.credits = String(credits.balance)
+          if (credits.balance !== undefined) {
+            // the card reads balance (a string) and windows: a field by any
+            // other name is dropped, and an account with no window that
+            // tells a share is one routing knows nothing about
+            result.balance = `${credits.balance.toLocaleString("zh-CN")} credits`
+            const granted = await fetchGranted({ access, signal })
+            const window = creditWindow({ balance: credits.balance, granted })
+            if (window) result.windows = [window]
+          }
           if (credits.error) result.error = credits.error
           return result
         } catch (err) {

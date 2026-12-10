@@ -282,8 +282,8 @@ const RUN_WAIT_MS = 280_000
 // RUN_STEPS is how long to wait between looks at the record: close together
 // at first, so a short answer shows at once, then a steady beat that reads
 // as streaming without spending the account's request budget — the service
-// allows a hundred requests a minute and the same budget is shared with the
-// app open in a browser tab.
+// counts requests against a per-minute budget, and the same budget is shared
+// with the app open in a browser tab.
 const RUN_STEPS = [250, 300, 400, 500, 700, 1000, 1500, 2000]
 
 // fetchCatalog reads the models the upstream lists. which is "chat" (the
@@ -329,5 +329,57 @@ export async function fetchCredits({ access, signal } = {}) {
     return Number.isFinite(amount) ? { balance: amount } : {}
   } catch (err) {
     return { error: err?.message ?? String(err) }
+  }
+}
+
+// fetchGranted reads how much credit the account was granted in all, off its
+// ledger (GET /credits/transactions): the sum of its "grant" rows. The
+// balance alone tells no share, and the usage card's window needs one. It
+// answers 0 when the ledger can't be read or holds no grant, and never
+// throws for that.
+export async function fetchGranted({ access, signal } = {}) {
+  try {
+    const res = await onceAgain(() =>
+      request(`${CREDITS}/api/v1/credits/transactions?page=0&limit=100`, {
+        method: "GET",
+        key: access,
+        signal,
+      }),
+    )
+    if (!res.ok) return 0
+    const body = jsonOf(res.text)
+    const rows = [body?.data?.transactions, body?.transactions, body?.data].find(Array.isArray) ?? []
+    let granted = 0
+    for (const row of rows) {
+      const amount = Number(row?.amount ?? 0)
+      const kind = String(row?.transaction_type ?? row?.type ?? "")
+      // a refund or a spend is not credit the account was given
+      if (kind === "grant" && Number.isFinite(amount) && amount > 0) granted += amount
+    }
+    return granted
+  } catch (err) {
+    if (signal?.aborted) throw err
+    return 0
+  }
+}
+
+// creditWindow is the usage card's window for the account's credit, in the
+// shape magpie's routing reads: used is a share, 0–100 (over 100 once the
+// balance went negative), of what was granted, and amount the credit spent.
+// With no grant to measure against there is no share to tell: the window
+// says the balance in words only, since used: 0 would read as "all left".
+export function creditWindow({ balance, granted = 0 } = {}) {
+  if (!Number.isFinite(balance)) return undefined
+  const left = balance.toLocaleString("zh-CN")
+  if (!(granted > 0)) return { name: "credits", unit: "credits", display: `余 ${left} credits` }
+  const limit = Math.max(granted, balance)
+  const spent = Math.round(Math.max(0, limit - balance) * 100) / 100
+  return {
+    name: "credits",
+    used: Math.round((spent / limit) * 10_000) / 100,
+    amount: spent,
+    limit,
+    unit: "credits",
+    display: `剩 ${left} / ${limit.toLocaleString("zh-CN")} credits`,
   }
 }

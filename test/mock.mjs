@@ -239,6 +239,22 @@ export async function startMock({
         return
       }
 
+      // the ledger: two grants (1500 in all) and a spend, which is not one
+      if (path === "/api/v1/credits/transactions") {
+        if (!access) {
+          res.writeHead(401, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: { message: "no access" } }))
+          return
+        }
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ success: true, data: { transactions: [
+          { amount: 1000, transaction_type: "grant" },
+          { amount: 500, transaction_type: "grant" },
+          { amount: -500, transaction_type: "usage" },
+        ] } }))
+        return
+      }
+
       if (path === "/api/v1/chat/api/chat") {
         if (!access) {
           res.writeHead(401, { "Content-Type": "application/json" })

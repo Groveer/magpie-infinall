@@ -70,7 +70,8 @@ export async function readLimited(res, limit = BODY_LIMIT) {
 export const transient = (status) => status >= 500 && status <= 599
 
 // throttled says the account asked too often: the service counts requests
-// against a budget (100 a minute, and a shared one), and a busy client —
+// against a budget (30 "expensive" requests a minute on the chat, with a
+// gateway rule of its own in front of it), and a busy client —
 // a streaming chat polls its run while the app in a browser tab polls the
 // same account — can spend it.
 export const throttled = (status) => status === 429
@@ -90,7 +91,11 @@ export function waitFor(answer, fallback = 2000) {
     return Number.isFinite(n) && n >= 0 ? n : NaN
   }
   const said = seconds("retry-after")
-  const reset = seconds("x-ratelimit-reset")
+  // the chat counts against the "expensive" budget, which names its own
+  // reset (x-ratelimit-reset-expensive); the general window's reset is read
+  // too, and the longer of the two is the one to wait out
+  const resets = [seconds("x-ratelimit-reset-expensive"), seconds("x-ratelimit-reset")].filter(Number.isFinite)
+  const reset = resets.length ? Math.max(...resets) : NaN
   const ms = Number.isFinite(said) ? said * 1000
     : Number.isFinite(reset) ? reset * 1000
     : fallback
@@ -183,6 +188,7 @@ export function errorOf(status, text, what, { signIn = true, rejected = "refresh
     }
     return new HttpError(`${what}被拒绝，${rejected}（HTTP 403）${tail}`, turned)
   }
+  if (status === 402) return new HttpError(`${what}失败，账户 credits 不足（HTTP 402），充值或等下一次发放后再试${tail}`, { status })
   if (status === 404) return new HttpError(`${what}失败，地址或端点不存在（HTTP 404）${tail}`, { status })
   if (status === 429) return new HttpError(`${what}失败，请求过于频繁（HTTP 429），账户的请求额度用完了，等待一分钟再试${tail}`, { status })
   if (status >= 500) return new HttpError(`${what}失败，服务端出错（HTTP ${status}）${tail}`, { status })
